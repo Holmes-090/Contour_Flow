@@ -45,3 +45,6 @@ tests/integration_output/
 # Processing / GDAL temporary outputs that may land in the repo
 processing_*/
 *.tmp
+
+# Created by QGIS when scripts run from the repository
+symbology-style.db

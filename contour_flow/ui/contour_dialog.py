@@ -64,7 +64,7 @@ from ..core.workflow import (
 from ..utils.qgis_helpers import PLUGIN_NAME, log_message, plugin_version
 
 #: Shown in the dialog's diagnostics row.
-BUILD_STATUS = "0.2.0 development"
+BUILD_STATUS = "experimental release"
 
 #: Layer signals that trigger re-validation (point and boundary layers).
 WATCHED_LAYER_SIGNALS = ("selectionChanged", "featureAdded", "featuresDeleted")
@@ -869,6 +869,7 @@ class ContourDialog(QDialog, FORM_CLASS):
         # Re-check first: something may have changed without a signal we follow.
         if not self._validate():
             return
+        self.message_bar.clearWidgets()  # messages of an earlier run no longer apply
         request = self._build_request()
 
         feedback = QgsProcessingFeedback()

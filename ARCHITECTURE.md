@@ -7,7 +7,7 @@ module is implemented.
 ## Repository layout
 
 ```
-GIS Contour Plugin/                 <- git repository root (suggested repo name: Contour-Flow-QGIS)
+Contour_Flow/                       <- git repository root
 ├── contour_flow/              <- THE QGIS PLUGIN (only this folder ships to users)
 │   ├── __init__.py                 classFactory(): QGIS entry point
 │   ├── metadata.txt                plugin metadata read by QGIS and plugins.qgis.org
@@ -189,7 +189,7 @@ property (any of them on) only selects layer names and wording.
    comes from central finite differences of the surface raster
    (`provider.sample` at ±d in x and y, with d = max(2 cells, 0.15 × spacing)).
    The flow vector is `-grad h`, and the azimuth is clockwise from grid
-   north. A seed needs all four samples and the whole arrow inside the area:
+   north (not reported in a geographic CRS). A seed needs all four samples and the whole arrow inside the area:
    convex hull (default), hull + buffer, boundary, or the whole contoured area.
 4. **Generalized direction:** the circular mean of the arrow azimuths, only for
    at least 3 arrows with a mean resultant length of at least 0.8. The

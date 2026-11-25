@@ -23,6 +23,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import time
@@ -921,8 +922,12 @@ def t_sample_data(ctx):
     check(classes(by_name["Ground surface contours"])[0][3] == Qt.PenStyle.DashLine, "example: dashed minor lines")
     check("[95.42]" in drawn_labels([by_name["GW Source Values"]]), "example: MW-12's value is not labelled")
     check(not project.layerTreeRoot().findGroup("Example results (tick to show)").isVisible(), "examples shown at start")
+    view = project.viewSettings().defaultViewExtent()
+    check(view.contains(by_name["site_boundary"].extent()), f"the project would open on a blank map: {view.toString(0)}")
     with open(os.path.join(folder, "contour_flow_sample.qgs"), encoding="utf-8") as handle:
         text = handle.read().lower()
+    fonts = set(re.findall(r'fontfamily="([^"]*)"', text))
+    check(fonts == {"open sans"}, f"sample labels need a font every QGIS has (Open Sans is bundled): {fonts}")
     check("c:/" not in text and "c:\\" not in text and "users/" not in text, "local paths in the sample project")
     project.clear()
     ctx.note("; ".join(f"{k}: interval {v[0]:g}, {v[1]} levels, {v[2]} lines/arrows" for k, v in results.items()))
@@ -1234,6 +1239,21 @@ def t_gw_qa(ctx):
     plan = plan_contours(gw_request(ctx, point_layer=geographic))
     check(any("geographic" in w.lower() for w in plan.warnings), f"no geographic CRS warning: {plan.warnings}")
 
+    ctx.stage = "geographic CRS: no azimuth, gradient or general direction"
+    from qgis.core import NULL, QgsFeatureRequest, QgsProject
+
+    wells = gw_layer(ctx)
+    wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
+    geographic = wells.materialize(QgsFeatureRequest().setDestinationCrs(wgs84, QgsProject.instance().transformContext()))
+    check(geographic.crs() == wgs84, "fixture not reprojected")
+    result = run(gw_request(ctx, point_layer=geographic, flow_arrows=True))
+    rows = [(f["azimuth"], f["gradient"], f["head"]) for f in result.arrow_layer.getFeatures()]
+    check(rows and all(a == NULL and g == NULL and 97 < h < 103 for a, g, h in rows), f"arrow attributes {rows[:2]}")
+    check(not any(t in " ".join(result.summary) for t in ("General groundwater flow direction", "Hydraulic gradient")),
+          f"summary {result.summary}")
+    check(any(is_warning(w) and "only approximate" in w for w in result.warnings), f"{result.warnings}")
+    check("geographic" in metadata_dict(result.arrow_layer)["Generalized flow direction"], "metadata reason")
+
 
 # ------------------------------------------------------ unified workflow and UI
 
@@ -1379,6 +1399,11 @@ def t_severity(ctx):
     levels = {item.title(): item.level() for item in dialog.message_bar.items()}
     check(levels.get("Please check") == Qgis.MessageLevel.Warning, f"message bar levels {levels}")
     check(Qgis.MessageLevel.Critical not in levels.values(), f"red message for a successful run: {levels}")
+
+    ctx.stage = "messages of the previous run are cleared"
+    dialog.generate_button.click()
+    titles = [item.title() for item in dialog.message_bar.items()]
+    check(len(titles) == len(set(titles)), f"messages pile up: {titles}")
 
     ctx.stage = "blocking problems are red"
     layer.selectByIds([next(layer.getFeatures()).id()])

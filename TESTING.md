@@ -98,7 +98,7 @@ tests\integration\run_qgis_integration_tests.bat
 | GW calculated head | MP − DTW gives 13 heads and the same levels as the head field; the metadata names the calculation; the same field twice is an error. |
 | GW numeric text field | `wl_text` is offered as "text field, numeric values detected", `well_id` is not; 13 used, 2 NULL/blank and 2 text (`Dry`, `N/A`) reported; minimum head shows no text became 0; a field with no numbers is an error. |
 | GW boundary in another CRS | WGS84 boundary: contours and arrows inside it, for both the hull and the boundary arrow areas; still south-east. |
-| GW QA warnings and errors | Nested-well, head-above-ground (naming the right feature) and off-trend warnings, with the run still allowed; errors for fewer than 3 wells and raster input; the IDW warning and TIN note for arrows beyond the wells; TIN draws no arrows outside the hull; geographic-CRS warning. |
+| GW QA warnings and errors | Nested-well, head-above-ground (naming the right feature) and off-trend warnings, with the run still allowed; errors for fewer than 3 wells and raster input; the IDW warning and TIN note for arrows beyond the wells; no azimuth, gradient or general direction in a geographic CRS; TIN draws no arrows outside the hull; geographic-CRS warning. |
 | Unified: generic contours | The request has no mode. A generic run on well data has no groundwater wording, name or metadata; calculation, QA and arrows each work alone. |
 | Severity | Eight conditions map to warning or note. Dialog: amber summary/status/message bar for warnings, red only when blocked, Generate stays enabled for warnings. |
 | Selection buttons | *Select on Map* sets the active layer and triggers QGIS's Select Features action (fake `iface`, real `QAction`); live count; *Clear*; following the input layer. |
@@ -129,7 +129,8 @@ scripts\run_with_qgis.bat scripts\package_plugin.py
 Builds `dist/contour-flow-<version>.zip` and validates its contents. It then
 installs the ZIP into a temporary, isolated QGIS profile (never your own) and
 uses QGIS's plugin loader there: discovery, enable, toolbar and menu, dialog,
-the sample point and raster workflows, and unload. Details are in
+the sample point, groundwater (arrows and source labels), Clough-Tocher and
+raster workflows, and unload (22 checks). Details are in
 [DEVELOPMENT.md](DEVELOPMENT.md#release-packaging).
 
 ## Level 3: visual GUI smoke test
@@ -187,3 +188,10 @@ ground on real QGIS, so they are not part of the project's test suite.
   tests and **32 real-QGIS tests** pass, together with the package test. The new
   extent test found that Clough-Tocher contours were wrong at the edge of the
   data in every version so far (see CHANGELOG.md).
+- 0.2.0 release validation (2026-11-24): the same suites, 22 install checks, and
+  a scripted run inside the **real QGIS 3.44.15 desktop** (clean profile, real
+  `iface`, canvas and select tool; Qt-level mouse events). It covered the
+  sample project, selection, values, methods, severity, styling, visibility,
+  labels, arrows and smoothing. It found, and led to fixes for, gradients and
+  directions reported in a geographic CRS, a missing font and a blank opening
+  view in the sample project, and messages left over from an earlier run.

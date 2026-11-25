@@ -444,6 +444,11 @@ def _plan_arrow_support(plan, boundary):
         plan.errors.append("The flow-arrow area does not overlap the contoured area.")
         return
     plan.arrow_support = support
+    if plan.crs.isValid() and plan.crs.isGeographic():
+        plan.warnings.append(
+            "Flow arrows in a geographic CRS are only approximate, because degrees of longitude and latitude differ "
+            "in length. Azimuth, gradient and a general direction are not reported; use a projected CRS."
+        )
     outside = fraction_outside(plan.extent, support, plan.hull)
     if outside > OUTSIDE_HULL_WARNING_FRACTION:
         share = share_text(outside)
@@ -783,7 +788,6 @@ def _arrow_metadata(plan, info):
     r = plan.request
     direction = info["direction"]
     gradient = info["gradient"]
-    units_ok = plan.crs is not None and plan.crs.isValid() and not plan.crs.isGeographic()
     return [
         ("Flow arrows", f"{info['count']} arrow(s)"),
         ("Flow-direction method", FLOW_METHOD),
@@ -795,11 +799,11 @@ def _arrow_metadata(plan, info):
         ("Generalized flow direction",
          f"{direction[2]} (about {direction[0]:.0f} degrees; consistency {direction[1]:.2f}) - a generalized "
          "interpretation, not the direction everywhere" if direction else
-         "not reported (too few arrows or directions too variable)"),
+         "not reported (too few arrows or directions too variable)" if info["planar"] else
+         "not reported (geographic CRS)"),
         ("Local hydraulic gradient (dimensionless)",
          f"median {gradient[0]:.3g}, range {gradient[1]:.3g}-{gradient[2]:.3g}; assumes heads and coordinates "
-         "share a length unit; not a velocity or flux" if gradient and units_ok else
-         "not reported" + ("" if units_ok else " (geographic or unknown CRS)")),
+         "share a length unit; not a velocity or flux" if gradient else "not reported (geographic or unknown CRS)"),
     ]
 
 
@@ -1123,7 +1127,7 @@ def _execute(plan, project, feedback, on_stage, written):
         + (", smoothed" if smoothed else "")
     ]
     if arrow_info is not None:
-        summary += _arrow_summary(plan, arrow_info)
+        summary += _arrow_summary(arrow_info)
     return ContourResult(
         contour_layer, final_layers[1:], surface_layer, plan.interval, warnings, summary, items, arrow_layer,
         source_values_layer,
@@ -1154,7 +1158,7 @@ def _smoothing_report(cell, applied, rejected, checked, smoothed, original):
     return items, notes
 
 
-def _arrow_summary(plan, info):
+def _arrow_summary(info):
     """Result lines for flow arrows: count, generalized direction, gradient (only when defensible)."""
     lines = [f"Flow arrows: {info['count']}"]
     direction = info["direction"]
@@ -1164,8 +1168,9 @@ def _arrow_summary(plan, info):
             "(generalized interpretation)"
         )
     elif info["count"]:
-        lines.append("General flow direction: not reported (directions vary across the site)")
+        reason = "directions vary across the site" if info["planar"] else "geographic CRS"
+        lines.append(f"General flow direction: not reported ({reason})")
     gradient = info["gradient"]
-    if gradient and plan.crs is not None and plan.crs.isValid() and not plan.crs.isGeographic():
+    if gradient:
         lines.append(f"Hydraulic gradient: median {gradient[0]:.2g} (range {gradient[1]:.2g}–{gradient[2]:.2g})")
     return lines

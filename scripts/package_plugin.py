@@ -289,6 +289,36 @@ if point_contours is not None:  # output must be an ordinary editable layer
                 and point_contours.commitChanges())
     ok("output layer is editable (geometry + attribute edit committed)", bool(editable))
 
+# Groundwater run through the dialog: calculated heads, QA, flow arrows, source labels.
+dialog.calculate_head_check.setChecked(True)
+dialog.mp_combo.setCurrentIndex(dialog.mp_combo.findData("mp_elev"))
+dialog.dtw_combo.setCurrentIndex(dialog.dtw_combo.findData("dtw"))
+dialog.flow_arrows_check.setChecked(True)
+dialog.source_labels_check.setChecked(True)
+before = set(project.mapLayers())
+dialog.generate_button.click()
+added = {project.mapLayer(i).name(): project.mapLayer(i) for i in set(project.mapLayers()) - before}
+ok("groundwater run generates contours", "GW Contours" in added and added["GW Contours"].featureCount() > 0)
+ok("flow arrows generated", "GW Flow Direction" in added and added["GW Flow Direction"].featureCount() > 0)
+source_values = added.get("GW Source Values")
+expected = {f["well_id"]: f["mp_elev"] - f["dtw"] for f in layers["sample_wells"].getFeatures()
+            if isinstance(f["dtw"], float)}
+got = {f["source_id"]: f["value"] for f in source_values.getFeatures()} if source_values is not None else {}
+ok("source-point labels carry the calculated values", len(got) == 12 and got.keys() == expected.keys()
+   and all(abs(got[k] - expected[k]) < 1e-9 for k in expected) and source_values.labelsEnabled())
+
+# Clough-Tocher must not bring back the false edge contours of 0.1.0.
+for check in (dialog.calculate_head_check, dialog.gw_qa_check, dialog.flow_arrows_check, dialog.source_labels_check):
+    check.setChecked(False)
+dialog.boundary_layer_combo.setLayer(None)
+dialog.method_combo.setCurrentIndex(dialog.method_combo.findData("tin_clough_tocher"))
+before = set(project.mapLayers())
+dialog.generate_button.click()
+added = [project.mapLayer(i) for i in set(project.mapLayers()) - before]
+ok("Clough-Tocher gives 11 contours from 95.75 to 98.25", len(added) == 1 and added[0].featureCount() == 11
+   and added[0].minimumValue(added[0].fields().indexOf("value")) == 95.75
+   and added[0].maximumValue(added[0].fields().indexOf("value")) == 98.25)
+
 dialog.raster_mode_radio.setChecked(True)
 dialog.raster_layer_combo.setLayer(layers["sample_dem"])
 dialog.boundary_layer_combo.setLayer(None)

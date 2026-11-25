@@ -41,9 +41,11 @@ from qgis.core import (  # noqa: E402
     QgsFillSymbol,
     QgsGeometry,
     QgsMarkerSymbol,
+    QgsPalLayerSettings,
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
+    QgsReferencedRectangle,
     QgsSingleSymbolRenderer,
     QgsVectorFileWriter,
     QgsVectorLayer,
@@ -181,6 +183,29 @@ def make_dem(path):
     dataset = None
 
 
+def portable_font(labeling):
+    """Copy of ``labeling`` with Open Sans, which ships with QGIS.
+
+    This script runs without a desktop, where Qt's default font is one most
+    computers do not have; QGIS would warn about it when the project opens.
+    """
+    from qgis.PyQt.QtGui import QFont
+
+    def with_font(settings):
+        text_format = settings.format()
+        text_format.setFont(QFont("Open Sans"))
+        settings.setFormat(text_format)
+        return settings
+
+    result = labeling.clone()
+    if result.type() == "rule-based":
+        for rule in result.rootRule().children():
+            rule.setSettings(with_font(QgsPalLayerSettings(rule.settings())))
+    else:
+        result.setSettings(with_font(result.settings()))
+    return result
+
+
 def make_examples(gpkg, path):
     """Run the plugin on the sample wells and save the results. Returns ``[(group, [(layer, ...)])]``."""
     from dataclasses import replace
@@ -217,7 +242,7 @@ def make_examples(gpkg, path):
                 raise RuntimeError(f"example layer {layer.name()} is invalid")
             loaded.setRenderer(layer.renderer().clone())
             if layer.labeling() is not None:
-                loaded.setLabeling(layer.labeling().clone())
+                loaded.setLabeling(portable_font(layer.labeling()))
             loaded.setLabelsEnabled(layer.labelsEnabled())
             loaded.setMetadata(layer.metadata())
             for key in (METADATA_PROPERTY, DERIVED_PROPERTY):
@@ -257,6 +282,8 @@ def make_project(gpkg, dem, path, examples):
     group.setExpanded(False)
     project.addMapLayer(dem_layer, False)
     project.layerTreeRoot().addLayer(dem_layer)
+    view = boundary.extent().buffered(40)  # what QGIS shows when the project opens
+    project.viewSettings().setDefaultViewExtent(QgsReferencedRectangle(view, boundary.crs()))
     project.writeEntryBool("Paths", "/Absolute", False)  # relative paths: the folder can be moved
     if not project.write(path):
         raise RuntimeError(f"Could not write {path}: {project.error()}")

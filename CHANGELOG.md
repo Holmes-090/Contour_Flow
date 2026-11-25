@@ -4,16 +4,27 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 0.2.0
+## [0.2.0] - 2026-11-24 (experimental)
+
+In short: one workflow for points, rasters and groundwater; calculated
+groundwater elevations, QA checks and flow arrows; styling controls;
+source-point labels; QGIS selection tools; clearer interpolation extent and
+warning colors; and an important Clough–Tocher fix. Contours and arrows are
+interpretations of the data. Tested on QGIS 3.44.15 LTR (Windows).
 
 ### Fixed
 
-- **TIN Clough–Tocher drew false contours along the edge of the data** (all
-  earlier versions, including 0.1.0). QGIS fills the area outside the points'
+- **Fixed invalid Clough–Tocher edge contours caused by unsupported zero-valued
+  areas outside the interpolation region** (all earlier versions, including
+  0.1.0). QGIS fills the area outside the points'
   convex hull with 0, and GDAL contoured the step (on the sample data, 393 lines
   instead of 11, starting at 0.25 m). The surface is now masked to the hull.
 - All TIN contours now end exactly at the hull; they could overshoot it by up to
   half a cell.
+- Flow arrows in a geographic CRS no longer carry azimuths, per-degree
+  "gradients" or a general direction, which would be wrong; a warning says so.
+- Messages of an earlier run are cleared when a new run starts.
+- The sample project opens on the site and no longer warns about a missing font.
 - With a boundary, IDW over the point network no longer overshoots the network's
   bounding box by two cells.
 
@@ -64,9 +75,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - The Neutral preset's minor lines are gray, and the Topographic preset uses two
   brown tones.
 
-### Repository (already on `main`)
-
-Repository changes for publishing; the plugin package is unchanged.
+### Repository
 
 - The README is rewritten for QGIS users: what the plugin does, how to
   install and use it, tips, the sample data and an accuracy note. Developer
@@ -77,6 +86,9 @@ Repository changes for publishing; the plugin package is unchanged.
   also strips the OS account name and author from the saved project.
 
 ## [0.1.0] - 2026-11-13 (first release candidate)
+
+**Known problem:** TIN Clough–Tocher draws false contours along the edge of the
+data. Use 0.2.0 or later.
 
 First public release candidate of **Contour Flow**: point or raster data in,
 editable contour lines out. Experimental. Tested on QGIS 3.44.15 LTR.

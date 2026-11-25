@@ -11,6 +11,9 @@ Method (deterministic, documented in the layer metadata):
    smooths the direction over that scale.
 3. Flow direction is -grad(h): the direction of steepest *decrease* of
    hydraulic head. Azimuth is clockwise from grid north.
+   In a geographic CRS a degree of longitude and a degree of latitude have
+   different lengths, so azimuth, gradient and a generalized direction would
+   be wrong: they are left empty. A gradient also needs a known CRS.
 4. A seed gets an arrow only if all four samples have values (i.e. the
    surface is supported there) and the arrow lies inside the support area.
 
@@ -72,6 +75,8 @@ def build_flow_arrows(surface_layer, support, crs, cell_size, target_count, scal
         "LineString?field=azimuth:double&field=gradient:double&field=head:double&index=yes", name, "memory"
     )
     layer.setCrs(crs)
+    planar = not (crs.isValid() and crs.isGeographic())  # azimuths mean something
+    metric = crs.isValid() and planar  # gradients mean something
     features, kept = [], []
     for (x, y, azimuth, magnitude, head), length in zip(arrows, lengths):
         (x0, y0), (x1, y1) = gw.arrow_segment(x, y, azimuth, length)
@@ -80,7 +85,7 @@ def build_flow_arrows(surface_layer, support, crs, cell_size, target_count, scal
             continue  # keep whole arrows inside the supported area
         feature = QgsFeature(layer.fields())
         feature.setGeometry(line)
-        feature.setAttributes([round(azimuth, 1), magnitude, head])
+        feature.setAttributes([round(azimuth, 1) if planar else None, magnitude if metric else None, head])
         features.append(feature)
         kept.append((azimuth, magnitude))
     layer.dataProvider().addFeatures(features)
@@ -90,7 +95,8 @@ def build_flow_arrows(surface_layer, support, crs, cell_size, target_count, scal
         "spacing": spacing,
         "step": step,
         "length": base_length,
-        "direction": gw.generalized_direction([a for a, _m in kept]),
-        "gradient": gw.gradient_summary([m for _a, m in kept]),
+        "planar": planar,
+        "direction": gw.generalized_direction([a for a, _m in kept]) if planar else None,
+        "gradient": gw.gradient_summary([m for _a, m in kept]) if metric else None,
     }
     return layer, info

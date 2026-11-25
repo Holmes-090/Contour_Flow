@@ -5,8 +5,9 @@ raster, in a few clicks.**
 
 Contour Flow is a free, open-source QGIS plugin. Choose a point layer with a
 number field (such as groundwater levels or survey elevations) or a DEM, and
-it draws clean, labelled contour lines that you can edit and save like any
-other layer.
+it draws clean, labeled contour lines that you can edit and save like any
+other layer. The lines are an *interpretation* of your data that you can review
+and adjust.
 
 ![Groundwater contours made with Contour Flow](docs/images/groundwater_contours.png)
 
@@ -33,7 +34,10 @@ extra to install.
 1. In QGIS, open **Plugins ▸ Manage and Install Plugins**, search for
    **Contour Flow**, and click **Install**.
    (While the plugin is marked *experimental*, tick *Show also experimental
-   plugins* in the Plugin Manager's **Settings** tab first.)
+   plugins* in the Plugin Manager's **Settings** tab first.) If it is not listed
+   yet, download the ZIP from the
+   [Releases page](https://github.com/Holmes-090/Contour_Flow/releases) and use
+   **Install from ZIP**.
 2. Add your point layer or DEM to the map.
 3. Click the **Contour Flow** toolbar button, or use **Plugins ▸ Contour Flow**.
 4. Choose your layer (and, for points, the value field). Optionally pick a
@@ -132,7 +136,8 @@ Groundwater features are options of the same workflow. Use any of them, or none.
   interpolated groundwater surface. They point from higher to lower groundwater
   elevation and are drawn within the well network by default. When they agree,
   the result also gives a *general groundwater flow direction*. This is a
-  generalized interpretation, not measured flow.
+  generalized interpretation, not measured flow. Use a projected CRS: with
+  latitude/longitude layers, directions and gradients are not reported.
 
 With any of these on, the output layers are named **GW Contours**, and so on.
 The first time you tick one, the Groundwater preset and *Light* smoothing are
@@ -169,9 +174,10 @@ groundwater and ground-surface contours.
 
 ## A note on accuracy
 
-Contours drawn from points are **estimates**. Between and beyond your
-measurements, the plugin can only interpolate what the data suggests. Results
-should be reviewed by an appropriately qualified person before being used for
+Contours drawn from points, including groundwater contours and flow arrows, are
+**interpretations**. Between your measurements the plugin can only interpolate
+what the data suggests, and beyond them IDW extrapolates. Smoothing makes lines
+easier to read, not more accurate. Results should be reviewed by an appropriately qualified person before being used for
 technical or professional decisions.
 
 ## Requirements
@@ -186,6 +192,9 @@ technical or professional decisions.
 Found a problem or have a suggestion? Please open an issue at
 <https://github.com/Holmes-090/Contour_Flow/issues>. It helps to include your
 QGIS version, and any messages from **View ▸ Panels ▸ Log Messages ▸ Contour Flow**.
+
+Contour Flow is written by Michael Holmes and published by LunarTide Software
+(<lunartidesoftware@gmail.com>).
 
 ## For developers
 

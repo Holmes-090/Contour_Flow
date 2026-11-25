@@ -21,7 +21,7 @@ Checked against the official QGIS release schedule
 | **Recommended development version** | **QGIS 3.44 LTR** | The supported LTR today, what most professional and consultancy users run, and well documented. |
 | **Second test version** | **QGIS 4.x latest** (4.4 once released) | Becomes the next LTR in early 2027. Testing on it from the start avoids a painful port later. |
 | **Minimum supported (`qgisMinimumVersion`)** | **3.44** | 3.40 and older are no longer maintained. Supporting them would add test burden for no benefit. |
-| **Maximum declared (`qgisMaximumVersion`)** | **4.99** | QGIS 4 will not load a plugin unless its maximum version is ≥ 4.0. |
+| **Maximum declared (`qgisMaximumVersion`)** | **3.99** | QGIS 4 is not claimed until it has been tested. QGIS 4 loads a plugin only if this is 4.0 or higher. |
 
 Notes:
 
@@ -31,8 +31,6 @@ Notes:
 - To run on both QGIS 3.44 (Qt 5) and QGIS 4 (Qt 6), always import Qt through
   `qgis.PyQt` (e.g. `from qgis.PyQt.QtWidgets import QDialog`), never from
   `PyQt5` or `PyQt6`, and use fully scoped enum names.
-- If you want to target QGIS 4 only, raise `qgisMinimumVersion` to `4.0`.
-  This is listed as an open decision in the Phase 0 summary.
 
 ### Installing QGIS (Windows)
 
@@ -90,7 +88,7 @@ In **PowerShell** (not as administrator), with QGIS closed:
 ```powershell
 $plugins = "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
 New-Item -ItemType Directory -Force $plugins | Out-Null
-New-Item -ItemType Junction -Path "$plugins\contour_flow" -Target "C:\Dev\GIS Contour Plugin\contour_flow"
+New-Item -ItemType Junction -Path "$plugins\contour_flow" -Target "C:\path\to\Contour_Flow\contour_flow"
 ```
 
 Check that it worked:
@@ -145,8 +143,8 @@ Daily use:
 2. Click the Plugin Reloader button.
 3. Test in QGIS. Check the Log Messages panel for errors.
 
-Reloading calls the plugin's `unload()` and then `initGui()`. From Phase 1
-onward, `unload()` must remove every menu entry and toolbar button that
+Reloading calls the plugin's `unload()` and then `initGui()`.
+`unload()` must remove every menu entry and toolbar button that
 `initGui()` added, or duplicates will appear after each reload.
 
 Only plain Python and `.ui` changes are reliably picked up. Restart QGIS
@@ -184,14 +182,14 @@ after changing `metadata.txt`.
   - *Python warning*: Python warnings and some errors.
   - *Plugins*: plugin loading problems (e.g. a broken `metadata.txt`).
   - *Processing*: output of Processing algorithms.
-  - From Phase 1 the plugin will write to its own tab ("Contour Flow")
+  - The plugin writes to its own tab ("Contour Flow")
     via `QgsMessageLog`.
 - **Processing history:** **Processing ▸ History** lists every algorithm run
   with its exact parameters.
 - **Plugin Manager:** a plugin that fails to load is shown there with an error
   message.
 
-## Plugin GUI notes (learned in Phase 1)
+## Plugin GUI notes
 
 ### Toolbar button and menu entry
 
@@ -248,7 +246,7 @@ after changing `metadata.txt`.
   output is not visible in normal QGIS use.
 - Normal UI events (opening or closing the dialog) are deliberately not logged.
 
-## QGIS input widgets (learned in Phase 2)
+## QGIS input widgets
 
 ### Using QGIS widgets in a `.ui` file
 
@@ -389,7 +387,7 @@ The development link in the QGIS profile must point at `contour_flow`:
 ```powershell
 $plugins = "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins"
 cmd /c rmdir "$plugins\contour_generator"   # removes only the old link
-New-Item -ItemType Junction -Path "$plugins\contour_flow" -Target "C:\Dev\GIS Contour Plugin\contour_flow"
+New-Item -ItemType Junction -Path "$plugins\contour_flow" -Target "C:\path\to\Contour_Flow\contour_flow"
 ```
 
 Restart QGIS, then enable **Contour Flow** in the Plugin Manager. The old
@@ -483,7 +481,9 @@ The script stops with exit code 1 if any step fails:
    - discovers, loads and starts the plugin with `qgis.utils`, and checks
      that the code comes from the ZIP, not the repository;
    - checks the toolbar and menu, opens the dialog, generates contours from
-     the sample points and the sample DEM, and unloads the plugin;
+     the sample points and the sample DEM, runs the groundwater workflow with
+     flow arrows and source-point labels, checks that Clough-Tocher gives no
+     false contours, and unloads the plugin;
    - deletes the temporary profile afterwards. Your own QGIS profile is
      never used.
 
@@ -500,7 +500,22 @@ not affect that copy.
 **Remove the development junction first** (`cmd /c rmdir` on the link, see
 above). Otherwise the install writes into, or replaces, your working copy.
 
-### Publishing (not done yet)
+### Static checks
 
-Upload the ZIP at <https://plugins.qgis.org> (**My plugins ▸ Upload**), with
-an OSGeo account. Resolve the release blockers reported by the script first.
+`flake8 --max-line-length 120 contour_flow` is clean. `bandit -r contour_flow`
+reports one low-severity finding (B110, try/except/pass) in
+`output.remove_written`. It is intended: rollback after a failed run is best
+effort and must not replace the original error. Nothing security-relevant is
+swallowed, and only files the run itself created are touched.
+
+### Publishing
+
+1. Build from a clean `main`, and check that every file in the ZIP equals the
+   committed one.
+2. Tag the commit `v<version>`, and attach that same ZIP to the GitHub release.
+3. Upload the ZIP at <https://plugins.qgis.org> (**My plugins ▸ Share a plugin**),
+   with an OSGeo account.
+
+`v0.1.0` marks a release candidate with the Clough-Tocher fault (see
+CHANGELOG.md). It was not published as a plugin and should not be. The tag is
+kept, because it is public history.
