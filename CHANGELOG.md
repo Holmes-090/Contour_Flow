@@ -4,56 +4,65 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 0.2.0 (Groundwater Mode, branch `groundwater-mode`)
+## [Unreleased] - 0.2.0
 
-### Groundwater Mode
+### Fixed
 
-- **Mode selector** at the top of the dialog: *General contours* (unchanged)
-  or *Groundwater*, for monitoring-well point layers.
-- **Groundwater elevations** from an existing field (any name), or
-  calculated as measuring-point elevation − depth to water. The source layer
-  is never modified.
-- **Numeric text fields** are offered as "WL — text field, numeric values
-  detected". Values are trimmed and converted. NULL and blank entries are
-  missing, other text (`Dry`, `N/A`) is skipped and reported, and nothing
-  is treated as 0. The dialog shows "N usable groundwater elevations / M
-  skipped".
-- **Groundwater QA** (warnings; wells are never removed):
-  - IMPORTANT: conflicting duplicate locations, explained as nested wells,
-    screens, duplicate points or different aquifers;
-  - IMPORTANT: heads above ground, using an optional ground-elevation field
-    for QA only;
-  - IMPORTANT: negative depth to water;
-  - IMPORTANT: off-trend wells (plane-detrended robust z-score > 3.5 and
-    ≥ 10 % of the head range);
-  - IMPORTANT: flow arrows beyond the well network;
-  - plus all General checks.
-- **Scale-aware smoothing** (Groundwater default *Light*): simplify, then
-  densify, then Chaikin. It is validated against invalid geometry and
-  crossings, with automatic milder fallbacks. The maximum displacement is
-  recorded. Smoothing does not increase accuracy.
-- **Flow arrows** (optional, "Generate flow arrows"): a `GW Flow Direction`
-  line layer with `azimuth`, `gradient` and `head`, and a blue, editable
-  QGIS arrow symbol.
-  - Direction is `−∇h` from central finite differences of the interpolated
-    surface.
-  - Arrows are sparse (about 9 by default) and limited to the well network
-    by default. Advanced options: count, uniform or gradient-scaled length,
-    size, and area (hull, hull + buffer, boundary, whole area).
-- **Generalized flow direction** (for example "northeast / approximately
-  59°") only when the arrows agree (circular mean, resultant length ≥ 0.8,
-  ≥ 3 arrows). It is labelled as a generalized interpretation.
-- **Hydraulic gradient** (median and range) only for a projected CRS. No
-  velocity or flux.
-- Groundwater summary, Groundwater styling (blue, thick majors, no well
-  labels), layer names `GW Contours`, `GW Contours - Unsmoothed`,
-  `GW Surface`, `GW Flow Direction`, and full groundwater metadata with an
-  interpretation note.
-- Sample data: `mp_elev`, `dtw` (one NULL, one deliberate 1.8 m entry
-  error) and `wl_text` (with `Dry` and `N/A`), plus a Groundwater Mode demo
-  in the README files.
-- Tests: 149 unit tests, 26 real-QGIS tests (6 new for Groundwater Mode,
-  including arrows on a synthetic south-east-falling head surface).
+- **TIN Clough–Tocher drew false contours along the edge of the data** (all
+  earlier versions, including 0.1.0). QGIS fills the area outside the points'
+  convex hull with 0, and GDAL contoured the step (on the sample data, 393 lines
+  instead of 11, starting at 0.25 m). The surface is now masked to the hull.
+- All TIN contours now end exactly at the hull; they could overshoot it by up to
+  half a cell.
+- With a boundary, IDW over the point network no longer overshoots the network's
+  bounding box by two cells.
+
+### One workflow
+
+- **No General/Groundwater split.** Points and rasters use one dialog.
+  *Calculate groundwater elevation*, *Run groundwater QA checks* and *Generate
+  flow arrows* are independent options.
+- **Migration:** the plugin stores no settings between sessions, so nothing is
+  lost. The old Groundwater defaults (Groundwater preset, Light smoothing) are
+  selected when the first groundwater option is ticked, unless you chose
+  otherwise. Metadata of existing layers stays readable. For scripts:
+  `ContourRequest.mode` and `gw_value_method` are replaced by `calculate_head`
+  and `groundwater_qa`.
+- **Smoothing is the same for all inputs:** simplify, densify, Chaikin, checked
+  for crossings and invalid lines. General contours used plain Chaikin before.
+- **Interpolation method, extent and smoothing** are in the main view; technical
+  settings stay in Advanced.
+
+### Added
+
+- **Severity colors:** red only for blocking errors, amber for warnings, neutral
+  for notes, in the summary, status text and message bars.
+- **Select on Map** and **Clear** for selected-features mode, using QGIS's own
+  selection tool.
+- **Styling controls:** color, width and line style for major and minor lines;
+  label color, size, decimals and halo. Presets fill them.
+- **Show major / minor lines**, through the renderer. No features are removed,
+  and labels keep their own setting.
+- **Source-point labels** such as `[124.24]` on a derived layer (`Contour Source
+  Values` / `GW Source Values`), off by default. The source layer is untouched.
+- **Extent messages** that separate clipping, interpolation extent and data
+  support, and say how to reach the boundary.
+- **Numeric text fields** for every point contour ("WL — text field, numeric
+  values detected"). `Dry`, `N/A`, NULL and blanks are skipped and reported,
+  never treated as 0.
+- **Calculated groundwater elevation** (measuring point − depth to water).
+- **Groundwater QA** (warnings; wells are never removed): nested wells, heads
+  above ground, negative depth to water, off-trend wells.
+- **Flow arrows** from the gradient of the interpolated surface, with a
+  generalized direction when they agree, and the hydraulic gradient for
+  projected CRSs. No velocity or flux.
+- **Sample project:** example results with custom styling, hidden minor lines,
+  flow arrows and source values; `mp_elev`, `dtw` and `wl_text` fields.
+
+### Changed
+
+- The Neutral preset's minor lines are gray, and the Topographic preset uses two
+  brown tones.
 
 ### Repository (already on `main`)
 

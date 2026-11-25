@@ -10,8 +10,11 @@ Creates (overwriting previous versions):
 * ``sample_data/contour_flow_sample.gpkg`` with layers ``sample_wells`` and
   ``site_boundary``;
 * ``sample_data/sample_dem.tif``;
-* ``sample_data/contour_flow_sample.qgs``, a project with all three loaded (plain
-  XML ``.qgs``, not zipped ``.qgz``: the QGIS plugin repository does not allow
+* ``sample_data/contour_flow_examples.gpkg``: example results made by the plugin's
+  own workflow from that data (groundwater with flow arrows and source-value
+  labels, and generic ground-surface contours with a custom style);
+* ``sample_data/contour_flow_sample.qgs``, a project with everything loaded; the
+  example results are in a group that is switched off (plain XML ``.qgs``, not zipped ``.qgz``: the QGIS plugin repository does not allow
   zipped files in a plugin's source repository).
 
 All data is fictional and generated from the formulas below (EPSG:32633,
@@ -27,6 +30,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 OUT = os.path.join(REPO, "sample_data")
+sys.path.insert(0, REPO)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from qgis.core import (  # noqa: E402
@@ -79,7 +83,7 @@ def bedrock_elev(dx, dy):
 # A well that was not drilled to bedrock: NULL bedrock elevation (a useful test condition).
 NO_BEDROCK = {"MW-04"}
 
-# Groundwater Mode demo fields (see sample_data/README.md):
+# Groundwater demo fields (see sample_data/README.md):
 # mp_elev = measuring point (top of casing) 0.6 m above ground; dtw = mp_elev - gw_elev.
 STICKUP = 0.6
 NO_DTW = {"MW-10"}  # depth to water not measured: NULL
@@ -96,6 +100,9 @@ def dem_value(dx, dy):
     """Fictional terrain for the DEM: the ground-surface formula plus a small valley."""
     valley = -1.5 * math.exp(-((dy - 60 - 0.25 * dx) ** 2) / 1500.0)
     return ground_elev(dx, dy) + valley
+
+
+EXAMPLES_GROUP = "Example results (tick to show)"
 
 
 def write_layer(layer, path, name):
@@ -174,7 +181,54 @@ def make_dem(path):
     dataset = None
 
 
-def make_project(gpkg, dem, path):
+def make_examples(gpkg, path):
+    """Run the plugin on the sample wells and save the results. Returns ``[(group, [(layer, ...)])]``."""
+    from dataclasses import replace
+
+    from contour_flow.core import options as opt
+    from contour_flow.core.report import METADATA_PROPERTY
+    from contour_flow.core.sources import DERIVED_PROPERTY
+    from contour_flow.core.workflow import ContourRequest, run_contour_workflow
+
+    wells = QgsVectorLayer(f"{gpkg}|layername=sample_wells", "sample_wells", "ogr")
+    site = QgsVectorLayer(f"{gpkg}|layername=site_boundary", "site_boundary", "ogr")
+    groundwater = run_contour_workflow(ContourRequest(
+        point_layer=wells, boundary_layer=site, calculate_head=True, mp_field="mp_elev", dtw_field="dtw",
+        groundwater_qa=True, ground_field="ground_elev", flow_arrows=True, smoothing_mode=opt.SMOOTH_LIGHT,
+        source_labels=True, source_label_color=opt.SOURCE_LABEL_BLUE,
+        style=replace(opt.preset_style(opt.STYLE_GROUNDWATER), major_color="#0b3c8c", major_width=0.8,
+                      label_color="#0b3c8c", show_minor=False)))
+    ground = run_contour_workflow(ContourRequest(
+        point_layer=wells, value_field="ground_elev", boundary_layer=site, output_name="Ground surface contours",
+        smoothing_mode=opt.SMOOTH_LIGHT, label_decimals=1,
+        style=replace(opt.preset_style(opt.STYLE_TOPOGRAPHIC), minor_line="dash")))
+    groups = [
+        ("Groundwater: calculated heads, flow arrows, source values (minor lines hidden)",
+         [groundwater.source_values_layer, groundwater.arrow_layer, groundwater.contour_layer]),
+        ("Ground surface: generic contours, custom style (dashed minor lines)", [ground.contour_layer]),
+    ]
+    result = []
+    for title, layers in groups:
+        saved = []
+        for layer in layers:
+            write_layer(layer, path, layer.name())
+            loaded = QgsVectorLayer(f"{path}|layername={layer.name()}", layer.name(), "ogr")
+            if not loaded.isValid():
+                raise RuntimeError(f"example layer {layer.name()} is invalid")
+            loaded.setRenderer(layer.renderer().clone())
+            if layer.labeling() is not None:
+                loaded.setLabeling(layer.labeling().clone())
+            loaded.setLabelsEnabled(layer.labelsEnabled())
+            loaded.setMetadata(layer.metadata())
+            for key in (METADATA_PROPERTY, DERIVED_PROPERTY):
+                if layer.customProperty(key) is not None:
+                    loaded.setCustomProperty(key, layer.customProperty(key))
+            saved.append(loaded)
+        result.append((title, saved))
+    return result
+
+
+def make_project(gpkg, dem, path, examples):
     project = QgsProject.instance()
     project.clear()
     project.setCrs(QgsCoordinateReferenceSystem(CRS))
@@ -191,7 +245,18 @@ def make_project(gpkg, dem, path):
     wells.setRenderer(QgsSingleSymbolRenderer(QgsMarkerSymbol.createSimple(
         {"name": "circle", "color": "#333333", "outline_color": "white", "size": "2.6"})))
     # Layer tree order (top to bottom): wells, boundary, DEM. addMapLayers appends to the tree.
-    project.addMapLayers([wells, boundary, dem_layer])
+    project.addMapLayers([wells, boundary])
+    group = project.layerTreeRoot().addGroup(EXAMPLES_GROUP)
+    for title, layers in examples:
+        child = group.addGroup(title)
+        for layer in layers:
+            project.addMapLayer(layer, False)
+            child.addLayer(layer)
+        child.setItemVisibilityChecked(title == examples[0][0])
+    group.setItemVisibilityChecked(False)
+    group.setExpanded(False)
+    project.addMapLayer(dem_layer, False)
+    project.layerTreeRoot().addLayer(dem_layer)
     project.writeEntryBool("Paths", "/Absolute", False)  # relative paths: the folder can be moved
     if not project.write(path):
         raise RuntimeError(f"Could not write {path}: {project.error()}")
@@ -217,13 +282,14 @@ def main():
     gpkg = os.path.join(OUT, "contour_flow_sample.gpkg")
     dem = os.path.join(OUT, "sample_dem.tif")
     qgs = os.path.join(OUT, "contour_flow_sample.qgs")
-    for path in (gpkg, qgs, os.path.join(OUT, "contour_flow_sample.qgz")):
+    examples_path = os.path.join(OUT, "contour_flow_examples.gpkg")
+    for path in (gpkg, examples_path, qgs, os.path.join(OUT, "contour_flow_sample.qgz")):
         if os.path.exists(path):
             os.remove(path)
     write_layer(make_wells(), gpkg, "sample_wells")
     write_layer(make_boundary(), gpkg, "site_boundary")
     make_dem(dem)
-    make_project(gpkg, dem, qgs)
+    make_project(gpkg, dem, qgs, make_examples(gpkg, examples_path))
     for name in sorted(os.listdir(OUT)):
         print(f"  {name}  {os.path.getsize(os.path.join(OUT, name)):,} bytes")
 
@@ -232,6 +298,10 @@ if __name__ == "__main__":
     QgsApplication.setPrefixPath(os.environ["QGIS_PREFIX_PATH"], True)
     app = QgsApplication([], True)
     app.initQgis()
+    sys.path.append(os.path.join(os.environ["QGIS_PREFIX_PATH"], "python", "plugins"))
+    from processing.core.Processing import Processing
+
+    Processing.initialize()
     code = 0
     try:
         main()

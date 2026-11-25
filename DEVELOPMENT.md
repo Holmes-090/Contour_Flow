@@ -405,10 +405,10 @@ plugin entry is gone, and the "enabled" setting is per package name.
 | Contouring | `gdal:contour` | `INTERVAL`, `OFFSET` 0, `FIELD_NAME` `value`. Only file-based (GDAL provider) rasters work. |
 | Line clipping | `native:clip` | `OVERLAY` = a temporary memory polygon layer holding the clip polygon. The output is a memory layer. |
 | Smoothing | `native:smoothgeometry` | `ITERATIONS` 1–5 (the plugin's limit; QGIS allows 10), `OFFSET` 0.05–0.5, `MAX_ANGLE` 180. Chaikin corner cutting. |
-| GW smoothing: simplify | `native:simplifygeometries` | Groundwater Mode only. `METHOD` 0 (distance, Douglas-Peucker), `TOLERANCE` = 1 cell (Light/Custom), 1.5 cells (Medium). |
-| GW smoothing: densify | `native:densifygeometriesgivenaninterval` | Groundwater Mode only. `INTERVAL` = 6 cells (Light), 16 cells (Medium); this bounds Chaikin's displacement. |
+| Smoothing: simplify | `native:simplifygeometries` | Before Chaikin. `METHOD` 0 (distance, Douglas-Peucker), `TOLERANCE` = 1 cell (Light/Custom), 1.5 cells (Medium). |
+| Smoothing: densify | `native:densifygeometriesgivenaninterval` | After simplify. `INTERVAL` = 6 cells (Light), 16 cells (Medium); this bounds Chaikin's displacement. |
 | GW flow arrows | none (PyQGIS) | `QgsRasterDataProvider.sample(point, 1)` on the interpolated surface: central differences. It returns `(nan, False)` outside the TIN's values and is fast (thousands of samples per second). |
-| Surface mask (surface output + clip polygon only) | `gdal:cliprasterbymasklayer` | `NODATA` = the surface's own NoData value, `CROP_TO_CUTLINE`, `KEEP_RESOLUTION`. |
+| Surface mask (surface output with a clip polygon; every Clough-Tocher surface) | `gdal:cliprasterbymasklayer` | `NODATA` = the surface's own NoData value. `CROP_TO_CUTLINE` and `KEEP_RESOLUTION` for the output; neither for the Clough-Tocher hull mask, so the grid is unchanged. |
 
 All of these come from the core **Processing** plugin, which must be
 enabled. If it isn't, the dialog says so instead of failing obscurely.
@@ -452,7 +452,7 @@ TIN interpolates only inside the triangulation, the convex hull of the
 points: a bounding-box extent leaves NoData corners and the contours stop at
 the hull. IDW computes a weighted mean everywhere, so it produces values far
 from any data. That is why the plugin measures how much of the processing area
-lies outside the hull, and warns (IMPORTANT for IDW).
+lies outside the hull, and warns (amber for IDW, a neutral note for TIN).
 
 ## Release packaging
 

@@ -25,13 +25,15 @@ GIS Contour Plugin/                 <- git repository root (suggested repo name:
 │   │   ├── intervals.py       (P)  nice/fixed intervals, level counts, major classification
 │   │   ├── grid.py            (P)  automatic cell size, grid size limit
 │   │   ├── report.py          (P)  metadata text/JSON serialization, disclaimer
-│   │   ├── groundwater.py     (P)  Groundwater Mode: value parsing, heads, QA checks, flow-vector maths
+│   │   ├── groundwater.py     (P)  point values (text, calculated heads), groundwater QA, flow-vector maths
+│   │   ├── messages.py        (P)  message severity: error / warning / info
 │   │   ├── flow.py                 GW Flow Direction arrows from the interpolated surface
 │   │   ├── interpolation.py        read points, temporary point layer, TIN/IDW
 │   │   ├── extent.py               extent modes, hull, buffer, boundary union + CRS transform
 │   │   ├── contouring.py           GDAL contour, editable copy with value/is_major
 │   │   ├── clipping.py             exact line clip, raster crop, surface mask
-│   │   ├── smoothing.py            QGIS Smooth (Chaikin); GW: simplify + densify + Chaikin, validated
+│   │   ├── smoothing.py            simplify + densify + Chaikin, validated, with fallbacks
+│   │   ├── sources.py              derived source-values layer (bracketed labels)
 │   │   ├── styling.py              major/minor renderer, labels, presets
 │   │   └── output.py               GeoPackage writing, existing names, rollback
 │   └── utils/
@@ -93,33 +95,41 @@ toolbar icon, disconnects the action and deletes it.
 
 ### UI: `ui/`
 
-- `contour_dialog.ui` holds the layout in a scroll area. The **default view**
-  has Input, Boundary, Contours and Output. A collapsed **Advanced settings**
-  group (`QgsCollapsibleGroupBox`) holds interpolation, extent, duplicates,
-  boundary features, contour lines and surface output. Then come Summary, the
-  Generate row and diagnostics. QGIS widgets are custom widgets with header
-  `qgis.gui`.
+- `contour_dialog.ui` holds the layout in a scroll area: Input, Groundwater
+  values, Interpolation, Contours, Styling, Source-point labels, Groundwater
+  interpretation, Output, a collapsed **Advanced settings** group
+  (`QgsCollapsibleGroupBox`), and Summary; then the Generate row and
+  diagnostics. QGIS widgets are custom widgets with header `qgis.gui`.
 - `contour_dialog.py`:
-  - **visibility:** point-only Advanced sections are hidden for raster input,
-    the band row only for multi-band rasters, the count or fixed interval
-    according to the interval mode, and the GeoPackage picker only when
-    saving. Dependent controls are *disabled* (not hidden) until they apply:
-    IDW power, manual cell size, hull buffer, custom extent, custom smoothing,
-    major frequency and boundary features;
-  - **first run:** plain-language messages when the project has no suitable
-    layers, when a layer has no numeric field, or when "selected only" is
-    chosen with nothing selected. With only rasters present, the dialog
-    starts in Raster mode;
-  - **live checks:** cheap checks only (layers, fields, selections, option
-    values, output paths). They enable *Generate Contours*;
-  - **summary:** a debounced (600 ms) call to `plan_contours`, automatic only
-    for small inputs;
+  - **visibility:** point-only sections are hidden for raster input. Optional
+    features (groundwater fields, source-label settings, arrow settings,
+    selection buttons, file pickers) appear only when switched on. Technical
+    controls in Advanced are *disabled* until they apply;
+  - **fields:** numeric fields and text fields with numeric values
+    (`value_field_choices`), refreshed on `updatedFields`;
+  - **selection:** *Select on Map* makes the point layer active and triggers
+    `iface.actionSelect()`; there is no selection tool of our own;
+  - **styling:** a preset fills the controls (`ContourStyle`); editing one
+    switches the preset to the one it now equals, or *Custom*;
+  - **groundwater defaults** (Groundwater preset, Light smoothing) are applied
+    when the first groundwater option is ticked, only where the user has not
+    chosen a value, and undone when the last one is unticked;
+  - **severity:** `core.messages` maps to one color per severity (adapted to
+    dark themes) and one `Qgis.MessageLevel`, used by the summary, the status
+    text and the message bars;
+  - **live checks** are cheap (layers, fields, selections, option values, output
+    paths) and enable *Generate Contours*; the **summary** is a debounced
+    (600 ms) `plan_contours` call, automatic only for small inputs;
   - **run:** an application-modal `QProgressDialog` linked to a
     `QgsProcessingFeedback` (progress and Cancel). The cursor and dialog state
     are restored in a `finally` block.
 - **No layer caching.** The current layers are always read from the widgets.
-  The dialog connects only to the current point and boundary layers'
-  selection and feature signals, and releases them in `cleanup()`.
+  The dialog connects only to the current point and boundary layers and to the
+  project's `layersAdded` (to keep its own source-value layers out of the layer
+  list), and releases these in `cleanup()`.
+- **No stored settings.** The plugin saves nothing between sessions, so removing
+  the General/Groundwater selector needed no settings migration. Metadata on
+  layers made by earlier versions stays readable.
 
 ### Planning and execution: `core/workflow.py`
 
@@ -147,7 +157,8 @@ DEVELOPMENT.md on why `QgsProcessingMultiStepFeedback` is not used):
 ```
 points: interpolate (TIN/IDW over extent) ─┐
 raster: [crop to boundary bbox] ───────────┴─> contour (GDAL) -> editable copy (value, is_major)
-   -> [clip lines] -> [smooth] -> [surface file] -> style, labels, metadata -> [GeoPackage write, then load]
+   -> [smooth] -> [clip lines] -> [flow arrows] -> [source values] -> [surface file]
+   -> style, labels, metadata -> [GeoPackage write, then load]
 ```
 
 Output files are **opened as layers only after every write succeeded**. On
@@ -156,69 +167,63 @@ Every file or GeoPackage layer the run writes is recorded. On any exception,
 including cancellation, `output.remove_written` deletes them, so no partial
 outputs remain.
 
-### Groundwater Mode: `core/groundwater.py`, `core/flow.py`
+### Point values and groundwater options: `core/groundwater.py`, `core/flow.py`
 
-`ContourRequest.mode` is `general` (default) or `groundwater`. Every
-Groundwater branch in `workflow.py` is guarded by `plan.groundwater`, so
-General runs take the 0.1.0 code paths unchanged.
+There is one point workflow. `calculate_head`, `groundwater_qa` and
+`flow_arrows` are independent options of `ContourRequest`; its `groundwater`
+property (any of them on) only selects layer names and wording.
 
-Planning, in addition to the General steps:
-
-1. **Fields:** an existing head field (numeric or numeric text), or MP
-   elevation and depth to water (different fields). An optional ground
-   elevation field is read for QA only.
-2. **Values:** `interpolation.read_point_rows` reads raw attributes
+1. **Values:** `interpolation.read_point_rows` reads raw attributes
    (read-only). `groundwater.build_head_records` converts them with
    `parse_number`: numbers pass, text is trimmed and converted, NULL and
-   blank are "no reading", other text (`Dry`, `N/A`, `202,51`) is "not a
-   number". Nothing is ever treated as 0. Calculated heads are
-   `MP - DTW`.
-3. **QA** (warnings, never removal):
-   - conflicting duplicate locations, with the nested-well explanation;
-   - head above ground (if a ground field is set);
-   - negative depth to water (calculated only);
+   blank are "no value", other text (`Dry`, `N/A`, `202,51`) is "not a
+   number". Nothing is ever treated as 0. Calculated heads are `MP - DTW`.
+2. **QA** (warnings, never removal):
+   - the nested-well explanation for conflicting duplicate locations;
+   - head above ground (if a ground field is set) and negative depth to water;
    - off-trend wells: least-squares plane, then a robust modified z-score
      of the residuals (> 3.5, at least 5 wells) **and** a deviation of at
-     least 10 % of the head range;
-   - the General checks (fewer than 3 or collinear points, CRS, outside hull).
-4. **Arrow area:** convex hull (default), hull + buffer, boundary polygon,
-   or the whole contoured area; always intersected with the boundary and
-   clip polygon. An IMPORTANT warning appears when it reaches beyond the
-   hull (IDW extrapolates there; TIN has no values there).
+     least 10 % of the head range.
+3. **Flow arrows** (`flow.build_flow_arrows`): seeds on a regular grid over
+   the arrow area, spaced `sqrt(area / count)`. At each seed the head gradient
+   comes from central finite differences of the surface raster
+   (`provider.sample` at ±d in x and y, with d = max(2 cells, 0.15 × spacing)).
+   The flow vector is `-grad h`, and the azimuth is clockwise from grid
+   north. A seed needs all four samples and the whole arrow inside the area:
+   convex hull (default), hull + buffer, boundary, or the whole contoured area.
+4. **Generalized direction:** the circular mean of the arrow azimuths, only for
+   at least 3 arrows with a mean resultant length of at least 0.8. The
+   **hydraulic gradient** (median and range) only for a projected CRS. No
+   velocity or flux is computed.
 
-Execution adds two stages:
+### Source values: `core/sources.py`
 
-- **Smoothing** (`smoothing.smooth_groundwater`): Douglas-Peucker simplify
-  (about 1 cell), densify (max segment 6 cells for Light, 16 for Medium),
-  Chaikin (3 iterations, offset 0.25). Each result is checked with
-  `geometry_problems` (GEOS validity, and crossings between lines of
-  different value via a spatial index). The first clean step of
-  `options.groundwater_smoothing_fallbacks` is kept. If none is clean, the
-  lines stay unsmoothed with an IMPORTANT warning. The maximum Hausdorff
-  displacement is recorded in the metadata.
-- **Flow arrows** (`flow.build_flow_arrows`): seeds on a regular grid over
-  the arrow area, spaced `sqrt(area / count)`. At each seed the head gradient
-  comes from central finite differences of the surface raster
-  (`provider.sample` at ±d in x and y, with d = max(2 cells, 0.15 × spacing)).
-  The flow vector is `-grad h`, and the azimuth is clockwise from grid
-  north. A seed needs all four samples (so no arrows where TIN has no
-  values) and the whole arrow inside the area. The output is a memory
-  LineString layer `GW Flow Direction` (`azimuth`, `gradient`, `head`) with
-  a QGIS Arrow symbol layer.
-- **Generalized direction:** the circular mean of the arrow azimuths,
-  reported only for at least 3 arrows with a mean resultant length of at
-  least 0.8. The **hydraulic gradient** (median and range of `|grad h|`) is
-  reported only for a projected CRS. No velocity or flux is computed.
+`plan.samples.points` is exactly what the interpolation receives, so the derived
+layer is built from it: `source_id` (best identifier field, see
+`options.identifier_field`) and `value` (full precision). It uses a null
+renderer and an expression label, `'[' || format_number(...) || ']'`. A separate
+layer was chosen over a second labeling rule on the user's layer because the
+latter would replace or restructure the user's own labeling.
 
-Layer names: `GW Contours`, `GW Contours - Unsmoothed`, `GW Surface`,
-`GW Flow Direction`. Every layer's metadata carries the groundwater items
-and `groundwater.DISCLAIMER`.
+### Message severity: `core/messages.py`
+
+`Message` is a `str` with a `severity`. Errors (red) are in `plan.errors` and
+block the run. `plan.warnings` holds warnings (amber, the default for plain
+strings) and notes (`info`, neutral).
 
 ### Extent and clipping: `core/extent.py`, `core/clipping.py`
 
 - The **processing CRS** is the point layer's CRS, or the raster's.
   Boundary geometries are transformed into it with the project's transform
   context. A transformation failure is a clear error.
+- **Three areas:** the *clip* area (boundary), the *interpolation extent*, and
+  the *data-support area* (convex hull). The plan reports where they differ:
+  an amber warning where IDW extrapolates, a neutral note where contours stop
+  before the boundary.
+- **TIN is limited to the hull.** Lines are clipped to it (GDAL draws up to half
+  a cell further). QGIS's Clough-Tocher writes **0**, not NoData, outside the
+  hull; unmasked, GDAL draws a stack of false contours along the edge. The
+  surface is therefore masked to the hull (same grid) before contouring.
 - Extent modes give a rectangle (bounding box, custom) or a polygon (hull,
   buffered hull, boundary). A boundary always clips. With a polygon mode, the
   clip polygon is the intersection.
@@ -240,13 +245,21 @@ and `groundwater.DISCLAIMER`.
 
 - `contouring.editable_copy` writes `value` and `is_major`
   (`intervals.is_major_level`: every *N*th multiple of the interval).
-- `smoothing.smooth_lines` runs after clipping. Chaikin's new vertices lie
-  on the original segments, so lines stay inside the clip polygon.
-- `styling.apply_style` sets:
-  - a categorized renderer on `is_major`: minor 0.25 mm, major 0.6 mm, in the
-    preset colour;
+- `smoothing.smooth_validated` (all inputs) simplifies (about 1 cell),
+  densifies (segments of at most 6 cells for Light, 16 for Medium) and applies
+  Chaikin (3 iterations, offset 0.25). Each result is checked with
+  `geometry_problems`; the first clean step of `options.smoothing_fallbacks` is
+  kept, otherwise the lines stay unsmoothed with a warning. The largest
+  displacement (Hausdorff) is recorded. Above 400,000 vertices the checks are
+  skipped and the metadata says so.
+- Smoothing runs **before** clipping, so the clip edge is exact for any boundary.
+- `styling.apply_style(layer, ContourStyle, ...)` sets:
+  - a categorized renderer on `is_major` with color, width and pen style per
+    class. A hidden class is an unticked category. QGIS does not label features
+    the renderer skips, so a hidden class that must still be labeled gets a
+    transparent symbol instead;
   - native labels on `value` (simple labeling for all, rule-based for major
-    only) with number formatting, curved placement and a buffer.
+    only) with number formatting, curved placement and an optional halo.
 
 ### Output: `core/output.py`
 

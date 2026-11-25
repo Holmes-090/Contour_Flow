@@ -7,15 +7,14 @@ Run with QGIS's Python, from the repository root::
 
 Writes to ``docs/images/``:
 
-* ``dialog.png`` and ``dialog_advanced.png``: the real Contour Flow dialog,
-  rendered by Qt, set up for the sample groundwater test;
-* ``groundwater_contours.png``: QGIS map rendering of the sample groundwater
-  contours (Groundwater style, major labels) with the wells and site boundary;
-* ``dem_contours.png``: QGIS map rendering of contours from the sample DEM;
-* ``dialog_groundwater.png``: the dialog in Groundwater Mode (calculated heads,
-  flow arrows on);
-* ``groundwater_flow.png``: Groundwater Mode result: light-smoothed GW
-  contours and GW Flow Direction arrows with the wells and site boundary.
+* ``dialog.png``: the real Contour Flow dialog set up for generic contours;
+* ``dialog_groundwater.png``: with groundwater calculation, QA, flow arrows and
+  source-point labels on;
+* ``dialog_advanced.png``: all sections with Advanced settings open;
+* ``groundwater_contours.png``: map of sample groundwater contours;
+* ``groundwater_flow.png``: groundwater contours, flow arrows and source values;
+* ``custom_style.png``: custom line styles, minor contours hidden;
+* ``dem_contours.png``: contours from the sample DEM.
 
 The contours are produced by the plugin's own workflow on ``sample_data/``.
 """
@@ -51,10 +50,18 @@ def render_map(layers, extent, path, size=(960, 680)):
     print(f"  {os.path.relpath(path, REPO)}")
 
 
+def grab(widget, name):
+    path = os.path.join(OUT, name)
+    QgsApplication.processEvents()
+    widget.grab().save(path)
+    print(f"  {os.path.relpath(path, REPO)}")
+
+
 def main():
+    from dataclasses import replace
+
     from qgis.core import QgsProject
 
-    from contour_flow.core import groundwater as gw
     from contour_flow.core import options as opt
     from contour_flow.core.workflow import ContourRequest, run_contour_workflow
     from contour_flow.ui.contour_dialog import ContourDialog
@@ -65,74 +72,63 @@ def main():
         raise RuntimeError(project.error())
     layers = {layer.name(): layer for layer in project.mapLayers().values()}
     wells, site, dem = layers["sample_wells"], layers["site_boundary"], layers["sample_dem"]
-
-    # --- the dialog, set up for sample test 1 (groundwater)
-    dialog = ContourDialog()
-    dialog.point_mode_radio.setChecked(True)
-    dialog.point_layer_combo.setLayer(wells)
-    dialog.value_field_combo.setField("gw_elev")
-    dialog.boundary_layer_combo.setLayer(site)
-    dialog.style_combo.setCurrentIndex(dialog.style_combo.findData(opt.STYLE_GROUNDWATER))
-    dialog.label_mode_combo.setCurrentIndex(dialog.label_mode_combo.findData(opt.LABELS_MAJOR))
-    dialog.resize(520, 1010)
-    dialog.show()
-    QgsApplication.processEvents()
-    dialog._refresh_summary()
-    QgsApplication.processEvents()
-    dialog.grab().save(os.path.join(OUT, "dialog.png"))
-    print(f"  {os.path.relpath(os.path.join(OUT, 'dialog.png'), REPO)}")
-    dialog.advanced_group.setCollapsed(False)
-    dialog.resize(500, 1400)
-    QgsApplication.processEvents()
-    dialog.scroll_contents.grab().save(os.path.join(OUT, "dialog_advanced.png"))
-    print(f"  {os.path.relpath(os.path.join(OUT, 'dialog_advanced.png'), REPO)}")
-    dialog.cleanup()
-    dialog.hide()
-
-    # --- sample groundwater contours
-    result = run_contour_workflow(ContourRequest(
-        point_layer=wells, value_field="gw_elev", boundary_layer=site,
-        style_preset=opt.STYLE_GROUNDWATER, label_mode=opt.LABELS_MAJOR))
-    contours = result.contour_layer
-    project.addMapLayer(contours)
     extent = site.extent().buffered(45)
-    render_map([wells, contours, site], extent, os.path.join(OUT, "groundwater_contours.png"))
 
-    # --- DEM contours over the sample DEM
-    result = run_contour_workflow(ContourRequest(
-        source_type="raster", raster_layer=dem, style_preset=opt.STYLE_TOPOGRAPHIC,
-        label_mode=opt.LABELS_MAJOR, label_decimals=1))
-    dem_contours = result.contour_layer
-    project.addMapLayer(dem_contours)
-    render_map([dem_contours, dem], dem.extent(), os.path.join(OUT, "dem_contours.png"))
+    def choose(combo, data):
+        combo.setCurrentIndex(combo.findData(data))
 
-    # --- Groundwater Mode: dialog and result
+    # --- generic contours
     dialog = ContourDialog()
     dialog.point_layer_combo.setLayer(wells)
+    choose(dialog.value_field_combo, "ground_elev")
     dialog.boundary_layer_combo.setLayer(site)
-    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(gw.MODE_GROUNDWATER))
-    dialog.gw_method_combo.setCurrentIndex(dialog.gw_method_combo.findData(gw.GW_CALCULATED))
-    dialog.flow_arrows_check.setChecked(True)
-    dialog.resize(520, 1080)
+    choose(dialog.style_combo, opt.STYLE_TOPOGRAPHIC)
+    dialog.resize(540, 1400)
     dialog.show()
     QgsApplication.processEvents()
     dialog._refresh_summary()
+    grab(dialog, "dialog.png")
+
+    # --- groundwater options
+    choose(dialog.style_combo, opt.STYLE_NEUTRAL)
+    choose(dialog.value_field_combo, "gw_elev")
+    dialog.calculate_head_check.setChecked(True)
+    dialog.flow_arrows_check.setChecked(True)
+    dialog.source_labels_check.setChecked(True)
+    dialog.resize(540, 1760)
     QgsApplication.processEvents()
-    dialog.grab().save(os.path.join(OUT, "dialog_groundwater.png"))
-    print(f"  {os.path.relpath(os.path.join(OUT, 'dialog_groundwater.png'), REPO)}")
+    dialog._refresh_summary()
+    grab(dialog, "dialog_groundwater.png")
+    dialog.advanced_group.setCollapsed(False)
+    dialog.resize(540, 2500)
+    grab(dialog.scroll_contents, "dialog_advanced.png")
     dialog.cleanup()
     dialog.hide()
 
+    # --- maps
+    base = dict(point_layer=wells, value_field="gw_elev", boundary_layer=site)
+    result = run_contour_workflow(ContourRequest(style_preset=opt.STYLE_GROUNDWATER, **base))
+    project.addMapLayer(result.contour_layer)
+    render_map([wells, result.contour_layer, site], extent, os.path.join(OUT, "groundwater_contours.png"))
+
     result = run_contour_workflow(ContourRequest(
-        mode=gw.MODE_GROUNDWATER, point_layer=wells, value_field="gw_elev", boundary_layer=site,
-        smoothing_mode=opt.SMOOTH_LIGHT, flow_arrows=True, style_preset=opt.STYLE_GROUNDWATER,
-        label_mode=opt.LABELS_MAJOR))
-    project.addMapLayers([result.contour_layer, result.arrow_layer])
-    render_map([wells, result.arrow_layer, result.contour_layer, site], extent,
+        groundwater_qa=True, flow_arrows=True, smoothing_mode=opt.SMOOTH_LIGHT, style_preset=opt.STYLE_GROUNDWATER,
+        source_labels=True, source_label_color=opt.SOURCE_LABEL_BLACK, **base))
+    project.addMapLayers([result.contour_layer, result.arrow_layer, result.source_values_layer])
+    render_map([result.source_values_layer, wells, result.arrow_layer, result.contour_layer, site], extent,
                os.path.join(OUT, "groundwater_flow.png"))
-    for line in result.summary:
-        if "flow" in line.lower():
-            print(f"    {line}")
+
+    style = replace(opt.preset_style(opt.STYLE_TOPOGRAPHIC), major_color="#8a1c1c", major_line="dash dot",
+                    major_width=0.8, label_color="#8a1c1c", label_size=10.0, show_minor=False)
+    result = run_contour_workflow(ContourRequest(
+        point_layer=wells, value_field="ground_elev", boundary_layer=site, style=style, label_decimals=0))
+    project.addMapLayer(result.contour_layer)
+    render_map([wells, result.contour_layer, site], extent, os.path.join(OUT, "custom_style.png"))
+
+    result = run_contour_workflow(ContourRequest(
+        source_type="raster", raster_layer=dem, style_preset=opt.STYLE_TOPOGRAPHIC, label_decimals=1))
+    project.addMapLayer(result.contour_layer)
+    render_map([result.contour_layer, dem], dem.extent(), os.path.join(OUT, "dem_contours.png"))
     project.clear()
 
 
