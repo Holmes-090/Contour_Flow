@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Groundwater Mode: head values, hydrogeological QA, and flow-direction maths.
+"""Point values (existing or calculated heads), groundwater QA and flow-direction maths.
 
 Pure Python, no ``qgis`` import, so everything here is unit-tested with plain
 Python. The QGIS side (reading layers, sampling the surface, writing arrow
@@ -17,13 +17,6 @@ the hydraulic gradient, not measured flow.
 
 import math
 from dataclasses import dataclass, field
-
-MODE_GENERAL = "general"
-MODE_GROUNDWATER = "groundwater"
-
-#: How heads are obtained in Groundwater Mode.
-GW_EXISTING = "existing"
-GW_CALCULATED = "calculated"
 
 #: Where flow arrows may be drawn ("spatial support").
 ARROWS_HULL = "hull"
@@ -150,18 +143,19 @@ def head_from_mp_dtw(mp, dtw):
     return mp - dtw
 
 
-def build_head_records(rows, method, skipped_geometries=0, max_examples=4):
+def build_head_records(rows, calculated=False, skipped_geometries=0, max_examples=4):
     """Turn raw rows into ``HeadRecord``s and counts.
 
-    ``rows`` are ``(x, y, fid, head_raw, mp_raw, dtw_raw, ground_raw)``; for
-    ``GW_EXISTING`` only ``head_raw`` is used, for ``GW_CALCULATED`` only
-    ``mp_raw`` and ``dtw_raw``. ``ground_raw`` is optional (QA only).
+    ``rows`` are ``(x, y, fid, value_raw, mp_raw, dtw_raw, ground_raw)``. With
+    ``calculated`` the value is ``mp - dtw``, otherwise it is ``value_raw``.
+    ``ground_raw`` is optional (QA only). Generic (non-groundwater) point
+    contours use this too: ``head`` is then simply the contoured value.
     """
     stats = HeadStats(skipped_geometries=skipped_geometries)
     for x, y, fid, head_raw, mp_raw, dtw_raw, ground_raw in rows:
         record = HeadRecord(x, y, fid)
         record.ground, _ = parse_number(ground_raw)
-        if method == GW_CALCULATED:
+        if calculated:
             mp, mp_status = parse_number(mp_raw)
             dtw, dtw_status = parse_number(dtw_raw)
             record.dtw = dtw
@@ -190,14 +184,14 @@ def build_head_records(rows, method, skipped_geometries=0, max_examples=4):
 
 
 def head_value_warnings(stats, describe_source):
-    """Normal warnings about skipped records. ``describe_source``: e.g. "field 'WL'"."""
+    """Warnings about skipped points. ``describe_source``: e.g. "field 'WL'"."""
     warnings = []
     if stats.null:
-        warnings.append(f"{stats.null} record(s) skipped: no reading ({describe_source} is NULL or blank).")
+        warnings.append(f"{stats.null} point(s) skipped: no usable value in {describe_source} (NULL or blank).")
     if stats.non_numeric:
         examples = ", ".join(f"'{t}'" for t in stats.text_examples)
         warnings.append(
-            f"{stats.non_numeric} record(s) skipped: {describe_source} is not a number"
+            f"{stats.non_numeric} point(s) skipped: not a number in {describe_source}"
             + (f" (e.g. {examples})" if examples else "") + "."
         )
     if stats.skipped_geometries:
@@ -213,28 +207,28 @@ def _where(record):
 
 
 def head_above_ground(records, limit=3):
-    """IMPORTANT warning for heads above the (optional) ground elevation."""
+    """Warning for heads above the (optional) ground elevation."""
     hits = [r for r in records if r.head is not None and r.ground is not None and r.head > r.ground]
     if not hits:
         return []
     examples = "; ".join(f"{_where(r)}: head {r.head:g} > ground {r.ground:g}" for r in hits[:limit])
     more = " ..." if len(hits) > limit else ""
     return [
-        f"IMPORTANT: {len(hits)} well(s) have groundwater elevation above ground elevation ({examples}{more}). "
+        f"{len(hits)} well(s) have groundwater elevation above ground elevation ({examples}{more}). "
         "This can be real (flowing artesian conditions) or a datum/data-entry problem; "
         "review before relying on the contours."
     ]
 
 
 def negative_depth_to_water(records, limit=3):
-    """IMPORTANT warning for negative depth-to-water (water above the measuring point)."""
+    """Warning for negative depth-to-water (water above the measuring point)."""
     hits = [r for r in records if r.dtw is not None and r.dtw < 0]
     if not hits:
         return []
     examples = "; ".join(f"{_where(r)}: depth to water {r.dtw:g}" for r in hits[:limit])
     more = " ..." if len(hits) > limit else ""
     return [
-        f"IMPORTANT: {len(hits)} reading(s) have a negative depth to water ({examples}{more}), i.e. water above the "
+        f"{len(hits)} reading(s) have a negative depth to water ({examples}{more}), i.e. water above the "
         "measuring point. Possible for flowing wells, otherwise check the sign convention and data entry."
     ]
 
@@ -321,7 +315,7 @@ def outlier_warnings(points, limit=3):
     )
     more = " ..." if len(flagged) > limit else ""
     return [
-        f"IMPORTANT: {len(flagged)} well(s) differ strongly from the site-wide head trend ({examples}{more}); "
+        f"{len(flagged)} well(s) differ strongly from the site-wide head trend ({examples}{more}); "
         f"robust z-score above {OUTLIER_Z:g} and at least {OUTLIER_MIN_RANGE_SHARE:.0%} of the head range. "
         "They are kept; check for data-entry, datum or different-aquifer issues."
     ]

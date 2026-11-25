@@ -21,22 +21,33 @@ from qgis.core import (
 from qgis.PyQt.QtGui import QColor
 
 from .contouring import CONTOUR_FIELD, MAJOR_FIELD
-from .options import (
-    LABELS_ALL,
-    LABELS_MAJOR,
-    MAJOR_LINE_WIDTH_MM,
-    MINOR_LINE_WIDTH_MM,
-    STYLE_PRESETS,
-)
+from .options import LABELS_ALL, LABELS_MAJOR, LABELS_NONE, halo_color
 
 
-def _line_symbol(color, width_mm):
-    return QgsLineSymbol.createSimple(
-        {"line_color": color, "line_width": str(width_mm), "line_width_unit": "MM", "capstyle": "round"}
-    )
+def _line_symbol(color, width_mm, line_style="solid"):
+    return QgsLineSymbol.createSimple({
+        "line_color": color, "line_width": str(width_mm), "line_width_unit": "MM",
+        "line_style": line_style, "capstyle": "round" if line_style == "solid" else "flat", "joinstyle": "round",
+    })
 
 
-def _label_settings(color, decimals):
+def _category(value, symbol, label, visible, labelled):
+    """Renderer category for one class.
+
+    A hidden class is an unticked category, so the user can tick it again in
+    the layer tree. QGIS does not label features that the renderer skips, so
+    when a hidden class must still be labelled its symbol is made transparent
+    instead. Features are never removed either way.
+    """
+    if visible:
+        return QgsRendererCategory(value, symbol, label)
+    if labelled:
+        symbol.setOpacity(0.0)
+        return QgsRendererCategory(value, symbol, f"{label} (lines hidden, labels shown)")
+    return QgsRendererCategory(value, symbol, label, False)
+
+
+def _label_settings(style, decimals):
     settings = QgsPalLayerSettings()
     settings.fieldName = CONTOUR_FIELD
     settings.isExpression = False
@@ -52,13 +63,14 @@ def _label_settings(color, decimals):
         pass
 
     text_format = QgsTextFormat()
-    text_format.setColor(QColor(color))
-    text_format.setSize(8)
-    buffer = QgsTextBufferSettings()
-    buffer.setEnabled(True)
-    buffer.setColor(QColor("white"))
-    buffer.setSize(0.8)
-    text_format.setBuffer(buffer)
+    text_format.setColor(QColor(style.label_color))
+    text_format.setSize(style.label_size)
+    if style.label_halo:
+        buffer = QgsTextBufferSettings()
+        buffer.setEnabled(True)
+        buffer.setColor(QColor(halo_color(style.label_color)))
+        buffer.setSize(0.8)
+        text_format.setBuffer(buffer)
     settings.setFormat(text_format)
     return settings
 
@@ -81,21 +93,21 @@ def apply_arrow_style(layer, color="#1f5fbf"):
     layer.triggerRepaint()
 
 
-def apply_style(layer, preset, label_mode, decimals):
-    """Apply a style preset and optional labels to a contour ``layer``."""
-    color = STYLE_PRESETS[preset]["color"]
-    categories = [
-        QgsRendererCategory(0, _line_symbol(color, MINOR_LINE_WIDTH_MM), "Minor contour"),
-        QgsRendererCategory(1, _line_symbol(color, MAJOR_LINE_WIDTH_MM), "Major contour"),
-    ]
-    layer.setRenderer(QgsCategorizedSymbolRenderer(MAJOR_FIELD, categories))
+def apply_style(layer, style, label_mode, decimals):
+    """Apply a ``ContourStyle`` and optional labels to a contour ``layer``."""
+    minor = _line_symbol(style.minor_color, style.minor_width, style.minor_line)
+    major = _line_symbol(style.major_color, style.major_width, style.major_line)
+    layer.setRenderer(QgsCategorizedSymbolRenderer(MAJOR_FIELD, [
+        _category(0, minor, "Minor contour", style.show_minor, label_mode == LABELS_ALL),
+        _category(1, major, "Major contour", style.show_major, label_mode != LABELS_NONE),
+    ]))
 
     if label_mode == LABELS_ALL:
-        layer.setLabeling(QgsVectorLayerSimpleLabeling(_label_settings(color, decimals)))
+        layer.setLabeling(QgsVectorLayerSimpleLabeling(_label_settings(style, decimals)))
         layer.setLabelsEnabled(True)
     elif label_mode == LABELS_MAJOR:
         root = QgsRuleBasedLabeling.Rule(None)
-        rule = QgsRuleBasedLabeling.Rule(_label_settings(color, decimals))
+        rule = QgsRuleBasedLabeling.Rule(_label_settings(style, decimals))
         rule.setFilterExpression(f'"{MAJOR_FIELD}" = 1')
         rule.setDescription("Major contours")
         root.appendChild(rule)

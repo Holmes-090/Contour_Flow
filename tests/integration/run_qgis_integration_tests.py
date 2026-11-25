@@ -159,6 +159,19 @@ def run(req, **kwargs):
     return run_contour_workflow(req, **kwargs)
 
 
+def is_warning(message):
+    """True for amber warnings, False for neutral notes."""
+    from contour_flow.core import messages
+
+    return messages.severity_of(message) == messages.WARNING
+
+
+def choose(combo, data):
+    index = combo.findData(data)
+    check(index >= 0, f"{combo.objectName()} has no item {data!r}")
+    combo.setCurrentIndex(index)
+
+
 def points_request(ctx, **kwargs):
     base = dict(point_layer=ctx.points, value_field="elev")
     base.update(kwargs)
@@ -249,7 +262,7 @@ def t_tin_linear(ctx):
     plan = plan_contours(points_request(ctx))
     check(plan.ok, f"plan errors: {plan.errors}")
     check(len(plan.samples.points) == 7, f"{len(plan.samples.points)} usable points, expected 7")
-    check(any(w.startswith("IMPORTANT:") and "different values" in w for w in plan.warnings), "no conflict warning")
+    check(any(is_warning(w) and "different values" in w for w in plan.warnings), "no conflict warning")
     check(any("same value" in w for w in plan.warnings), "no equal-duplicate warning")
     check(any("no usable value" in w for w in plan.warnings), "no NULL warning")
     check(plan.interval == 0.5 and abs(plan.cell_size - 0.2) < 1e-12, f"interval {plan.interval}, cell {plan.cell_size}")
@@ -370,6 +383,12 @@ def t_raster_boundary(ctx):
     # boundary x range 10..90 m -> raster values 50 + 0.1*(x - 0.5): levels 51..58
     check(levels == [float(v) for v in range(51, 59)], f"levels {levels}")
     check(not all_valid(layer), "invalid geometries")
+    ctx.stage = "raster + boundary + smoothing"
+    smooth = run(request(source_type="raster", raster_layer=ctx.raster, smoothing_mode="light", interval_mode="fixed", fixed_interval=1.0,
+                         boundary_layer=vector(ctx.sources["boundary_wgs84"], "b")))
+    check(not _inside(smooth.contour_layer, polygon) and not all_valid(smooth.contour_layer), "smoothed raster contours")
+    check(sorted(set(values(smooth.contour_layer))) == sorted(set(values(layer))), "smoothing changed the raster levels")
+    check(metadata_dict(smooth.contour_layer)["Maximum smoothing displacement"] <= 2.0, "raster smoothing displacement")
     ctx.note(f"crop -> contour -> clip; levels {levels[0]:g}-{levels[-1]:g}; all inside boundary")
 
 
@@ -390,7 +409,7 @@ def t_buffered_hull(ctx):
     area = plan.clip_polygon.area()
     exact = 100 * 100 + 4 * 100 * 20 + math.pi * 20 ** 2
     check(abs(area - exact) / exact < 0.01, f"buffered hull area {area:.1f}, expected about {exact:.1f}")
-    check(any(w.startswith("IMPORTANT:") and "extrapolates" in w for w in plan.warnings), "no IDW extrapolation warning")
+    check(any(is_warning(w) and "extrapolates" in w for w in plan.warnings), "no IDW extrapolation warning")
     result = run(req)
     layer = result.contour_layer
     check(not _inside(layer, plan.clip_polygon), "contours outside the buffered hull")
@@ -405,7 +424,7 @@ def t_buffered_hull(ctx):
 def t_smoothing(ctx):
     from contour_flow.core.options import METHOD_IDW, SMOOTH_LIGHT, SMOOTH_MEDIUM
 
-    for mode, label in ((SMOOTH_LIGHT, "Light (iterations 1"), (SMOOTH_MEDIUM, "Medium (iterations 2")):
+    for mode, label in ((SMOOTH_LIGHT, "Light (iterations 3"), (SMOOTH_MEDIUM, "Medium (iterations 3")):
         ctx.stage = mode
         result = run(points_request(ctx, method=METHOD_IDW, smoothing_mode=mode, keep_unsmoothed=True))
         smoothed, unsmoothed = result.contour_layer, result.extra_layers[0]
@@ -414,10 +433,13 @@ def t_smoothing(ctx):
         check(sorted(values(smoothed)) == sorted(values(unsmoothed)), "smoothing changed the value attributes")
         n_s = sum(1 for _ in vertices(smoothed))
         n_u = sum(1 for _ in vertices(unsmoothed))
-        check(n_s > n_u, f"smoothed has {n_s} vertices, unsmoothed {n_u}")
+        check(n_s != n_u, f"smoothing changed nothing ({n_s} vertices)")
         check(not all_valid(smoothed), "smoothing produced invalid geometry")
         meta = dict(json.loads(smoothed.customProperty("contour_flow/metadata"))["settings"])
         check(meta["Smoothing"].startswith(label) and meta["Smoothed geometry"] is True, f"metadata {meta['Smoothing']}")
+        check(meta["Maximum smoothing displacement"] <= 3 * meta["Cell size"],
+              f"displacement {meta['Maximum smoothing displacement']} for cell {meta['Cell size']}")
+        check(meta["Smoothing validation"].startswith("no invalid"), f"validation {meta['Smoothing validation']}")
         meta_u = dict(json.loads(unsmoothed.customProperty("contour_flow/metadata"))["settings"])
         check(meta_u["Smoothed geometry"] is False, "unsmoothed copy marked as smoothed")
         ctx.note(f"{mode}: {n_u} -> {n_s} vertices, values unchanged")
@@ -577,7 +599,7 @@ def t_styling(ctx):
     from qgis.core import QgsCategorizedSymbolRenderer
 
     from contour_flow.core.options import (
-        LABELS_ALL, LABELS_MAJOR, LABELS_NONE, MAJOR_LINE_WIDTH_MM, MINOR_LINE_WIDTH_MM, STYLE_PRESETS,
+        LABELS_ALL, LABELS_MAJOR, LABELS_NONE, preset_style,
     )
 
     for preset, label_mode, decimals in (("neutral", LABELS_MAJOR, 2), ("topographic", LABELS_ALL, 1),
@@ -591,10 +613,12 @@ def t_styling(ctx):
         categories = renderer.categories()  # keep alive: symbols belong to these copies
         by_value = {int(c.value()): c.symbol().clone() for c in categories}
         check(set(by_value) == {0, 1}, f"categories {list(by_value)}")
-        check(abs(by_value[0].width() - MINOR_LINE_WIDTH_MM) < 1e-9 and abs(by_value[1].width() - MAJOR_LINE_WIDTH_MM) < 1e-9,
+        style = preset_style(preset)
+        check(abs(by_value[0].width() - style.minor_width) < 1e-9 and abs(by_value[1].width() - style.major_width) < 1e-9,
               f"widths {by_value[0].width()} / {by_value[1].width()}")
-        colour = STYLE_PRESETS[preset]["color"]
-        check(all(s.color().name() == colour for s in by_value.values()), f"colours not {colour}")
+        check((by_value[0].color().name(), by_value[1].color().name()) == (style.minor_color, style.major_color),
+              f"colors {by_value[0].color().name()} / {by_value[1].color().name()}")
+        check(all(c.renderState() for c in categories), "a class is hidden by default")
         if label_mode == LABELS_NONE:
             check(not layer.labelsEnabled(), "labels enabled although 'none'")
             continue
@@ -611,8 +635,8 @@ def t_styling(ctx):
         check(settings.fieldName == "value" and not settings.isExpression, f"label field {settings.fieldName}")
         check(settings.formatNumbers and settings.decimals == decimals, f"decimals {settings.decimals}")
         check(settings.placement == Qgis.LabelPlacement.Curved, f"placement {settings.placement}")
-        check(settings.format().color().name() == colour, "label colour differs from the line colour")
-    ctx.note("3 presets: renderer, widths, colours, label field/decimals/filter/placement verified")
+        check(settings.format().color().name() == style.label_color, "label color differs from the preset")
+    ctx.note("3 presets: renderer, widths, colors, label field/decimals/filter/placement verified")
 
 
 @test("Plugin load + dialog")
@@ -680,10 +704,11 @@ def t_plugin(ctx):
     check(combo_names(dialog.raster_layer_combo) == ["gradient_dem"], f"raster combo {combo_names(dialog.raster_layer_combo)}")
     check(combo_names(dialog.boundary_layer_combo) == ["None", "boundary_wgs84"], f"boundary {combo_names(dialog.boundary_layer_combo)}")
     fields = combo_names(dialog.value_field_combo)
+    check(dialog.value_field_combo.currentData() == "elev", f"default field {dialog.value_field_combo.currentData()}")
     check("elev" in fields and "name" not in fields, f"value field combo {fields}")
 
     ctx.stage = "Generate through the dialog"
-    dialog.value_field_combo.setField("elev")
+    choose(dialog.value_field_combo, "elev")
     check(dialog.generate_button.isEnabled(), f"Generate disabled: {dialog.validation_label.text()}")
     before = set(project.mapLayers())
     dialog.generate_button.click()
@@ -730,8 +755,10 @@ def t_dialog_ui(ctx):
     check(dialog.raster_mode_radio.isChecked(), "did not start in Raster mode with only a raster")
     check(dialog.generate_button.isEnabled(), f"raster not ready: {dialog.validation_label.text()}")
     check(not shown(dialog.raster_band_combo), "band row shown for a single-band raster")
-    check(not shown(dialog.advanced_interpolation_group) and not shown(dialog.advanced_surface_group),
-          "point-only advanced sections shown in Raster mode")
+    check(not shown(dialog.advanced_interpolation_group) and not shown(dialog.surface_mode_combo)
+          and not shown(dialog.gw_values_group) and not shown(dialog.source_labels_group)
+          and not shown(dialog.gw_interpretation_group) and not shown(dialog.interpolation_widget),
+          "point-only sections shown in Raster mode")
     dialog.point_mode_radio.setChecked(True)
     check(dialog.validation_label.text() == cd.MSG_NO_POINT_LAYERS, f"point mode message: {dialog.validation_label.text()}")
     dialog.cleanup()
@@ -750,7 +777,7 @@ def t_dialog_ui(ctx):
     points = vector(ctx.sources["points"], "points")
     project.addMapLayer(points)
     dialog.point_layer_combo.setLayer(points)
-    dialog.value_field_combo.setField("elev")
+    choose(dialog.value_field_combo, "elev")
     check(dialog.generate_button.isEnabled(), f"not ready: {dialog.validation_label.text()}")
     check(shown(dialog.target_count_spin) and not shown(dialog.fixed_interval_spin), "interval rows wrong for Automatic")
     dialog.interval_mode_combo.setCurrentIndex(dialog.interval_mode_combo.findData("fixed"))
@@ -764,7 +791,7 @@ def t_dialog_ui(ctx):
     dialog.method_combo.setCurrentIndex(dialog.method_combo.findData(opt.METHOD_IDW))
     check(dialog.idw_power_spin.isEnabled() and "influence" in dialog.method_combo.toolTip(), "IDW power/tooltip")
     check(not dialog.cell_size_spin.isEnabled(), "cell size editable while Automatic is ticked")
-    check(dialog.major_auto_check.isChecked() and not dialog.major_every_spin.isEnabled(), "major spin enabled while automatic")
+    check(dialog.major_auto_check.isChecked() and not shown(dialog.major_every_spin), "major spin shown while automatic")
     dialog.cell_size_auto_check.setChecked(False)
     check(dialog.cell_size_spin.isEnabled(), "cell size not editable after unticking Automatic")
     check(not dialog.buffer_spin.isEnabled() and not dialog.custom_extent_widget.isEnabled(), "extent controls enabled")
@@ -838,7 +865,7 @@ def t_sample_data(ctx):
         levels = len(set(values(layer)))
         check(4 <= levels <= 16, f"{name}: {levels} levels")
         check(not _inside(layer, site_polygon), f"{name}: contours outside the site boundary")
-        check(not any(w.startswith("IMPORTANT:") for w in result.warnings), f"{name}: unexpected {result.warnings}")
+        check(not any(is_warning(w) and "skipped" not in w for w in result.warnings), f"{name}: {result.warnings}")
         majors = sorted({f["value"] for f in layer.getFeatures() if f["is_major"] == 1})
         check(majors and all(is_multiple(v, 1.0) for v in majors), f"{name}: major contours not on round numbers: {majors}")
         results[name] = (result.interval, levels, layer.featureCount(), result.warnings)
@@ -852,29 +879,28 @@ def t_sample_data(ctx):
     check(5 <= len(levels) <= 20, f"DEM levels {levels}")
     results["dem"] = (result.interval, len(levels), result.contour_layer.featureCount(), result.warnings)
 
-    ctx.stage = "sample test 4: Groundwater Mode"
-    from contour_flow.core import groundwater as gw
+    ctx.stage = "sample test 4: groundwater options"
     from contour_flow.core.workflow import plan_contours
 
-    result = run(request(mode=gw.MODE_GROUNDWATER, point_layer=wells, value_field="gw_elev", boundary_layer=site,
+    result = run(request(groundwater_qa=True, point_layer=wells, value_field="gw_elev", boundary_layer=site,
                          smoothing_mode=opt.SMOOTH_LIGHT, flow_arrows=True, style_preset=opt.STYLE_GROUNDWATER))
     arrows = result.arrow_layer
     check(arrows is not None and 6 <= arrows.featureCount() <= 15, "sample: expected about ten arrows")
     check(all(20 <= f["azimuth"] <= 100 for f in arrows.getFeatures()), "sample: arrows should point north-east")
     check(any(line.startswith("General groundwater flow direction: northeast") for line in result.summary),
           f"sample: summary {result.summary}")
-    check(not any(w.startswith("IMPORTANT:") for w in result.warnings), f"sample GW: unexpected {result.warnings}")
-    plan = plan_contours(request(mode=gw.MODE_GROUNDWATER, point_layer=wells, gw_value_method=gw.GW_CALCULATED,
+    check(not any(is_warning(w) for w in result.warnings), f"sample GW: unexpected {result.warnings}")
+    plan = plan_contours(request(groundwater_qa=True, point_layer=wells, calculate_head=True,
                                  mp_field="mp_elev", dtw_field="dtw", ground_field="ground_elev"))
-    stats = plan.head_stats
+    stats = plan.value_stats
     check((stats.usable, stats.null) == (12, 1), f"sample calculated: usable/null {stats.usable}/{stats.null}")
     mw12 = next(f.geometry().asPoint() for f in wells.getFeatures() if f["well_id"] == "MW-12")
-    outliers = [w for w in plan.warnings if w.startswith("IMPORTANT:") and "trend" in w]
+    outliers = [w for w in plan.warnings if is_warning(w) and "trend" in w]
     check(len(outliers) == 1 and f"({mw12.x():.10g}, {mw12.y():.10g})" in outliers[0],
           f"sample calculated: MW-12 not flagged alone: {plan.warnings}")
-    plan = plan_contours(request(mode=gw.MODE_GROUNDWATER, point_layer=wells, value_field="wl_text"))
-    check((plan.head_stats.usable, plan.head_stats.non_numeric) == (11, 2), "sample wl_text: 11 usable, 2 text")
-    results["groundwater mode"] = (result.interval, len(set(values(result.contour_layer))),
+    plan = plan_contours(request(point_layer=wells, value_field="wl_text"))
+    check((plan.value_stats.usable, plan.value_stats.non_numeric) == (11, 2), "sample wl_text: 11 usable, 2 text")
+    results["groundwater options"] = (result.interval, len(set(values(result.contour_layer))),
                                    arrows.featureCount(), result.warnings)
 
     ctx.stage = "sample project"
@@ -883,8 +909,21 @@ def t_sample_data(ctx):
     project = QgsProject()  # a separate instance, so the global project is untouched
     check(project.read(os.path.join(folder, "contour_flow_sample.qgs")), f"sample project did not open: {project.error()}")
     order = [node.name() for node in project.layerTreeRoot().children()]  # top to bottom
-    check(order == ["sample_wells", "site_boundary", "sample_dem"], f"sample project layer order {order}")
+    check(order == ["sample_wells", "site_boundary", "Example results (tick to show)", "sample_dem"],
+          f"sample project layer order {order}")
     check(all(layer.isValid() for layer in project.mapLayers().values()), "sample project has broken layers")
+    by_name = {layer.name(): layer for layer in project.mapLayers().values()}
+    check(set(by_name) == {"sample_wells", "site_boundary", "sample_dem", "GW Contours", "GW Flow Direction",
+                           "GW Source Values", "Ground surface contours"}, f"sample layers {sorted(by_name)}")
+    check(classes(by_name["GW Contours"])[0][0] is False, "example: minor contours should be hidden")
+    from qgis.PyQt.QtCore import Qt
+
+    check(classes(by_name["Ground surface contours"])[0][3] == Qt.PenStyle.DashLine, "example: dashed minor lines")
+    check("[95.42]" in drawn_labels([by_name["GW Source Values"]]), "example: MW-12's value is not labelled")
+    check(not project.layerTreeRoot().findGroup("Example results (tick to show)").isVisible(), "examples shown at start")
+    with open(os.path.join(folder, "contour_flow_sample.qgs"), encoding="utf-8") as handle:
+        text = handle.read().lower()
+    check("c:/" not in text and "c:\\" not in text and "users/" not in text, "local paths in the sample project")
     project.clear()
     ctx.note("; ".join(f"{k}: interval {v[0]:g}, {v[1]} levels, {v[2]} lines/arrows" for k, v in results.items()))
 
@@ -917,7 +956,7 @@ def t_desktop_sequence(ctx):
         ):
             result = run(req)
             project.addMapLayer(result.contour_layer)
-        check(len(project.mapLayers()) == 6, f"{len(project.mapLayers())} layers in the project")
+        check(len(project.mapLayers()) == 7 + 3, f"{len(project.mapLayers())} layers in the project")
         for _ in range(5):  # the multi-step-feedback crash surfaced on the next event-loop pass
             QgsApplication.processEvents()
     ctx.stage = "close project"
@@ -948,7 +987,7 @@ def t_profile_discovery(ctx):
 # ----------------------------------------------------------------- runner
 
 
-# ------------------------------------------------------- Groundwater Mode
+# ------------------------------------------------------- groundwater options
 
 
 def gw_layer(ctx, key="gw_wells"):
@@ -956,9 +995,7 @@ def gw_layer(ctx, key="gw_wells"):
 
 
 def gw_request(ctx, key="gw_wells", **kwargs):
-    from contour_flow.core import groundwater as gw
-
-    base = dict(mode=gw.MODE_GROUNDWATER, point_layer=gw_layer(ctx, key), value_field="head")
+    base = dict(groundwater_qa=True, point_layer=gw_layer(ctx, key), value_field="head")
     base.update(kwargs)
     return request(**base)
 
@@ -1062,7 +1099,7 @@ def t_gw_existing(ctx):
     meta = metadata_dict(result.arrow_layer)
     check(meta.get("Flow-direction method") == FLOW_METHOD, "flow method missing from arrow metadata")
     check(meta.get("Interpretation note") == gw.DISCLAIMER, "disclaimer missing")
-    check(metadata_dict(contours).get("Valid groundwater elevations") == GW_VALID, "valid count in metadata")
+    check(metadata_dict(contours).get("Usable values") == GW_VALID, "valid count in metadata")
     check("Plugin version" in " ".join(metadata_dict(contours)), "plugin version missing")
     check("interpretation" in contours.metadata().abstract().lower(), "abstract lacks the interpretation note")
     ctx.note(f"{contours.featureCount()} smoothed contours (max shift {worst:.2f} m, recorded {recorded:.2f}), "
@@ -1071,18 +1108,17 @@ def t_gw_existing(ctx):
 
 @test("GW calculated head (MP elevation - depth to water)")
 def t_gw_calculated(ctx):
-    from contour_flow.core import groundwater as gw
     from fixtures import GW_VALID
 
     ctx.stage = "plan"
     from contour_flow.core.workflow import plan_contours
 
-    req = gw_request(ctx, gw_value_method=gw.GW_CALCULATED, value_field="", mp_field="mp_elev", dtw_field="dtw",
+    req = gw_request(ctx, calculate_head=True, value_field="", mp_field="mp_elev", dtw_field="dtw",
                      ground_field="ground", flow_arrows=True)
     plan = plan_contours(req)
     check(plan.ok, f"plan errors {plan.errors}")
-    check(plan.head_stats.usable == GW_VALID and plan.head_stats.null == 4,
-          f"usable {plan.head_stats.usable}, null {plan.head_stats.null}")
+    check(plan.value_stats.usable == GW_VALID and plan.value_stats.null == 4,
+          f"usable {plan.value_stats.usable}, null {plan.value_stats.null}")
     check(not any("above" in w for w in plan.warnings), f"unexpected head-above-ground warning: {plan.warnings}")
     ctx.stage = "run"
     result = run(req)
@@ -1090,23 +1126,23 @@ def t_gw_calculated(ctx):
     check(sorted(set(values(result.contour_layer))) == sorted(set(values(existing.contour_layer))),
           "calculated heads give different contour levels than the head field")
     check_arrows(ctx, result, gw_hull(ctx), "calculated")
-    source = metadata_dict(result.contour_layer).get("Groundwater elevation", "")
-    check(source.startswith("Calculated: 'mp_elev'") and "'dtw'" in source, f"metadata source {source!r}")
+    source = metadata_dict(result.contour_layer).get("Calculated groundwater elevation", "")
+    check(source.startswith("'mp_elev'") and "'dtw'" in source, f"metadata source {source!r}")
     ctx.note(f"{GW_VALID} heads from mp_elev - dtw; same levels as the head field")
 
     ctx.stage = "same field twice"
-    expect_error(ctx, gw_request(ctx, gw_value_method=gw.GW_CALCULATED, mp_field="mp_elev", dtw_field="mp_elev"),
+    expect_error(ctx, gw_request(ctx, calculate_head=True, mp_field="mp_elev", dtw_field="mp_elev"),
                  "must be different")
 
 
 @test("GW numeric text field (Dry, N/A, blank, padded numbers)")
 def t_gw_text(ctx):
-    from contour_flow.core.input_validation import TEXT_FIELD_NOTE, groundwater_field_choices
+    from contour_flow.core.input_validation import TEXT_FIELD_NOTE, value_field_choices
     from contour_flow.core.workflow import plan_contours
     from fixtures import GW_VALID
 
     ctx.stage = "field choices"
-    choices = {name: (text, is_text) for name, text, is_text in groundwater_field_choices(gw_layer(ctx))}
+    choices = {name: (text, is_text) for name, text, is_text in value_field_choices(gw_layer(ctx))}
     check("wl_text" in choices and choices["wl_text"][1] and TEXT_FIELD_NOTE in choices["wl_text"][0],
           f"wl_text not offered as numeric text: {choices}")
     check("well_id" not in choices, "well_id offered as a groundwater field")
@@ -1115,17 +1151,17 @@ def t_gw_text(ctx):
     ctx.stage = "plan"
     plan = plan_contours(gw_request(ctx, value_field="wl_text"))
     check(plan.ok, f"plan errors {plan.errors}")
-    stats = plan.head_stats
+    stats = plan.value_stats
     check((stats.usable, stats.null, stats.non_numeric) == (GW_VALID, 2, 2),
           f"usable/null/text {(stats.usable, stats.null, stats.non_numeric)}")
     text = " ".join(plan.warnings)
     check("'Dry'" in text and "'N/A'" in text, f"text values not reported: {plan.warnings}")
     check(plan.value_min > 97, f"text treated as 0? minimum head {plan.value_min}")
-    check("Usable wells: 13" in plan.summary_lines() and "Skipped records: 4" in plan.summary_lines(),
+    check("Usable points: 13" in plan.summary_lines() and "Skipped or merged: 4" in plan.summary_lines(),
           f"summary {plan.summary_lines()}")
 
     ctx.stage = "no numeric values"
-    expect_error(ctx, gw_request(ctx, value_field="well_id"), "no valid groundwater elevations")
+    expect_error(ctx, gw_request(ctx, value_field="well_id"), "no usable values")
     ctx.note("wl_text offered with the numeric-text label; 13 used, 'Dry'/'N/A'/NULL/blank skipped and reported")
 
 
@@ -1156,7 +1192,7 @@ def t_gw_qa(ctx):
     ctx.stage = "QA layer"
     plan = plan_contours(gw_request(ctx, "gw_qa_wells", ground_field="ground"))
     check(plan.ok, f"QA warnings must not stop the run: {plan.errors}")
-    important = [w for w in plan.warnings if w.startswith("IMPORTANT:")]
+    important = [w for w in plan.warnings if is_warning(w)]
     joined = "\n".join(important)
     check("nested wells" in joined, f"duplicate/nested-well warning missing:\n{joined}")
     check("above" in joined and "artesian" in joined, f"head-above-ground warning missing:\n{joined}")
@@ -1164,7 +1200,7 @@ def t_gw_qa(ctx):
     layer = gw_layer(ctx, "gw_qa_wells")
     fids = {f["well_id"]: f.id() for f in layer.getFeatures()}
     check(f"feature {fids[f'MW-{GW_ABOVE_GROUND_WELL}']}" in joined, "head-above-ground warning names the wrong well")
-    ctx.note(f"{len(important)} important warnings (nested MW-{GW_NESTED_WELL}, above ground "
+    ctx.note(f"{len(important)} warnings (nested MW-{GW_NESTED_WELL}, above ground "
              f"MW-{GW_ABOVE_GROUND_WELL}, off-trend MW-{GW_OUTLIER_WELL}); run still allowed")
 
     ctx.stage = "fewer than 3 wells"
@@ -1175,14 +1211,15 @@ def t_gw_qa(ctx):
     expect_error(ctx, req, "3")
 
     ctx.stage = "raster source"
-    expect_error(ctx, gw_request(ctx, source_type="raster", raster_layer=ctx.raster), "point layers")
+    expect_error(ctx, gw_request(ctx, source_type="raster", raster_layer=ctx.raster), "point layer")
 
     ctx.stage = "arrows beyond the wells"
-    for method, fragment in ((opt.METHOD_IDW, "IDW extrapolates"), (opt.METHOD_TIN_LINEAR, "no arrows are drawn")):
+    for method, fragment, amber in ((opt.METHOD_IDW, "IDW extrapolates heads", True),
+                                    (opt.METHOD_TIN_LINEAR, "no arrows are drawn", False)):
         plan = plan_contours(gw_request(ctx, method=method, flow_arrows=True, arrow_support=gw.ARROWS_EXTENT,
                                         extent_mode=opt.EXTENT_BUFFERED_HULL, buffer_distance=40.0))
-        check(any(w.startswith("IMPORTANT:") and fragment in w for w in plan.warnings),
-              f"{method}: no warning about arrows outside the network: {plan.warnings}")
+        check(any(is_warning(w) == amber and fragment in w for w in plan.warnings),
+              f"{method}: no message about arrows outside the network: {plan.warnings}")
     result = run(gw_request(ctx, method=opt.METHOD_TIN_LINEAR, flow_arrows=True, arrow_support=gw.ARROWS_EXTENT,
                             extent_mode=opt.EXTENT_BUFFERED_HULL, buffer_distance=40.0))
     hull = gw_hull(ctx).buffer(1e-6, 4)
@@ -1198,77 +1235,606 @@ def t_gw_qa(ctx):
     check(any("geographic" in w.lower() for w in plan.warnings), f"no geographic CRS warning: {plan.warnings}")
 
 
-@test("GW dialog: mode switch, fields, defaults, summary")
-def t_gw_dialog(ctx):
+# ------------------------------------------------------ unified workflow and UI
+
+
+def drawn_labels(layers, extent=None):
+    """Label texts QGIS actually draws for ``layers`` (offscreen rendering)."""
+    from qgis.core import QgsMapRendererSequentialJob, QgsMapSettings
+    from qgis.PyQt.QtCore import QSize
+
+    settings = QgsMapSettings()
+    settings.setLayers(layers)
+    settings.setDestinationCrs(layers[0].crs())
+    settings.setOutputSize(QSize(1200, 1200))
+    settings.setExtent(extent or layers[0].extent().buffered(20))
+    job = QgsMapRendererSequentialJob(settings)
+    job.start()
+    job.waitForFinished()
+    results = job.takeLabelingResults()
+    return sorted({label.labelText for label in results.allLabels()}) if results else []
+
+
+def classes(layer):
+    """``{is_major: (visible, color, width, pen style, opacity)}`` of a contour renderer."""
+    result = {}
+    for category in layer.renderer().categories():
+        symbol = category.symbol().clone()
+        line = symbol.symbolLayer(0)
+        result[int(category.value())] = (category.renderState(), symbol.color().name(), round(symbol.width(), 3),
+                                         line.penStyle(), symbol.opacity())
+    return result
+
+
+class FakeIface:
+    """Only what the dialog uses: active layer and the Select Features action (a real QAction)."""
+
+    def __init__(self):
+        from qgis.PyQt.QtWidgets import QAction
+
+        self.active = None
+        self.triggered = 0
+        self.action = QAction("Select Features", None)
+        self.action.triggered.connect(self._on_triggered)
+
+    def _on_triggered(self, *_args):
+        self.triggered += 1
+
+    def setActiveLayer(self, layer):  # noqa: N802 - QGIS API name
+        self.active = layer
+        return True
+
+    def activeLayer(self):  # noqa: N802 - QGIS API name
+        return self.active
+
+    def actionSelect(self):  # noqa: N802 - QGIS API name
+        return self.action
+
+
+@test("Unified: generic contours use no groundwater wording")
+def t_unified_generic(ctx):
+    from contour_flow.core.workflow import ContourRequest, plan_contours
+
+    ctx.stage = "no mode left"
+    import dataclasses
+
+    names = {f.name for f in dataclasses.fields(ContourRequest)}
+    check("mode" not in names and "gw_value_method" not in names, "mode fields still in the request")
+
+    ctx.stage = "same data, generic"
+    plan = plan_contours(request(point_layer=gw_layer(ctx, "gw_qa_wells"), value_field="head"))
+    check(plan.ok and not plan.groundwater, f"generic run treated as groundwater: {plan.errors}")
+    text = " ".join(plan.summary_lines() + plan.warnings).lower()
+    check(not any(word in text for word in ("groundwater", "artesian", "aquifer", "trend")), f"generic wording: {text}")
+    result = run(request(point_layer=gw_layer(ctx), value_field="head"))
+    check(result.contour_layer.name() == "Contours head (0.5)", f"name {result.contour_layer.name()}")
+    meta = metadata_dict(result.contour_layer)
+    check("Interpretation note" not in meta and meta.get("Source field") == "head", f"metadata {meta}")
+
+    ctx.stage = "options are independent"
+    for options, expect_arrows, expect_trend in (
+        (dict(flow_arrows=True), True, False),
+        (dict(groundwater_qa=True), False, True),
+        (dict(calculate_head=True, mp_field="mp_elev", dtw_field="dtw"), False, False),
+    ):
+        result = run(request(point_layer=gw_layer(ctx, "gw_qa_wells"), value_field="head", **options))
+        check(result.contour_layer.name() == "GW Contours", f"{options}: {result.contour_layer.name()}")
+        check((result.arrow_layer is not None) == expect_arrows, f"{options}: arrows")
+        check(any("trend" in w for w in result.warnings) == expect_trend, f"{options}: {result.warnings}")
+    ctx.note("no mode in the request; calculation, QA and arrows each work alone; generic runs stay generic")
+
+
+@test("Severity: warnings amber, errors red, notes neutral")
+def t_severity(ctx):
+    from qgis.core import QgsCoordinateReferenceSystem, QgsProject
+    from qgis.PyQt.QtWidgets import QApplication
+
+    from contour_flow.core import messages as msg
+    from contour_flow.core import options as opt
+    from contour_flow.core.workflow import plan_contours
+    from contour_flow.ui import contour_dialog as cd
+
+    ctx.stage = "engine mapping"
+    geographic = gw_layer(ctx)
+    geographic.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+    big = dict(method=opt.METHOD_IDW, extent_mode=opt.EXTENT_BUFFERED_HULL, buffer_distance=40.0)
+    multi = vector(ctx.sources["boundary_multi"], "boundary_multi")
+    qa = gw_request(ctx, "gw_qa_wells", ground_field="ground")
+    for label, req, fragment, severity in (
+        ("off-trend well", qa, "trend", msg.WARNING),
+        ("head above ground", qa, "artesian", msg.WARNING),
+        ("nested wells", qa, "nested wells", msg.WARNING),
+        ("IDW extrapolation", gw_request(ctx, **big), "extrapolates", msg.WARNING),
+        ("geographic CRS", gw_request(ctx, point_layer=geographic), "geographic", msg.WARNING),
+        ("repaired geometry", points_request(ctx, boundary_layer=multi), "repaired", msg.WARNING),
+        ("equal duplicates", points_request(ctx), "same value", msg.INFO),
+        ("TIN stops at hull", gw_request(ctx, extent_mode=opt.EXTENT_BUFFERED_HULL, buffer_distance=40.0),
+         "TIN gives no values", msg.INFO),
+    ):
+        plan = plan_contours(req)
+        check(plan.ok, f"{label}: blocked by {plan.errors}")
+        found = [w for w in plan.warnings if fragment in w]
+        check(found and msg.severity_of(found[0]) == severity, f"{label}: {plan.warnings}")
+        check(not any("IMPORTANT" in w for w in plan.warnings), f"{label}: old prefix in {plan.warnings}")
+
+    ctx.stage = "dialog colors and message bars"
+    project = QgsProject.instance()
+    project.removeAllMapLayers()
+    layer = gw_layer(ctx, "gw_qa_wells")
+    project.addMapLayer(layer)
+    dialog = cd.ContourDialog()
+    dialog.show()
+    choose(dialog.value_field_combo, "head")
+    dialog.gw_qa_check.setChecked(True)
+    dialog._refresh_summary()
+    red, amber = dialog.severity_color(msg.ERROR), dialog.severity_color(msg.WARNING)
+    check(len({red, amber, dialog.severity_color(msg.INFO)}) == 3, "severities share a color")
+    text = dialog.summary_label.text()
+    check(amber in text and red not in text, f"warnings not amber: {text[-600:]}")
+    check("warning(s)" in dialog.validation_label.text() and amber in dialog.validation_label.styleSheet(),
+          f"status {dialog.validation_label.text()} / {dialog.validation_label.styleSheet()}")
+    check(dialog.generate_button.isEnabled(), "warnings must not block")
+    dialog.message_bar.clearWidgets()
+    dialog.generate_button.click()
+    levels = {item.title(): item.level() for item in dialog.message_bar.items()}
+    check(levels.get("Please check") == Qgis.MessageLevel.Warning, f"message bar levels {levels}")
+    check(Qgis.MessageLevel.Critical not in levels.values(), f"red message for a successful run: {levels}")
+
+    ctx.stage = "blocking problems are red"
+    layer.selectByIds([next(layer.getFeatures()).id()])
+    choose(dialog.feature_mode_combo, "selected")
+    dialog._refresh_summary()
+    check(red in dialog.summary_label.text() and "Error:" in dialog.summary_label.text(), dialog.summary_label.text())
+    check(red in dialog.validation_label.styleSheet(), "status of a blocked run is not red")
+    dialog.message_bar.clearWidgets()
+    dialog.generate_button.click()
+    levels = [item.level() for item in dialog.message_bar.items()]
+    check(levels == [Qgis.MessageLevel.Critical], f"failed run message levels {levels}")
+    dialog.cleanup()
+    dialog.close()
+    dialog.deleteLater()
+    QApplication.processEvents()
+    project.removeAllMapLayers()
+    ctx.note("8 conditions mapped; summary, status and message bars agree (red only when blocked)")
+
+
+@test("Selection buttons")
+def t_selection(ctx):
     from qgis.core import QgsProject
 
-    from contour_flow.core import groundwater as gw
+    from contour_flow.ui import contour_dialog as cd
+
+    project = QgsProject.instance()
+    project.removeAllMapLayers()
+    first, second = gw_layer(ctx), vector(ctx.sources["points"], "points")
+    project.addMapLayers([first, second])
+    iface = FakeIface()
+    dialog = cd.ContourDialog(None, None, iface)
+    dialog.point_layer_combo.setLayer(first)
+    check(dialog.selection_widget.isHidden(), "selection buttons shown for All features")
+    choose(dialog.feature_mode_combo, "selected")
+    check(not dialog.selection_widget.isHidden(), "selection buttons hidden for Selected features")
+
+    ctx.stage = "select on map"
+    dialog.select_on_map_button.click()
+    check(iface.active is first and iface.triggered == 1, f"active {iface.active}, tool triggered {iface.triggered}x")
+
+    ctx.stage = "live count and clear"
+    check(not dialog.clear_selection_button.isEnabled(), "Clear enabled without a selection")
+    first.selectByIds([f.id() for f in first.getFeatures()][:4])
+    check(dialog.selection_count_label.text().startswith("4 of 17"), dialog.selection_count_label.text())
+    check(dialog.clear_selection_button.isEnabled() and dialog.generate_button.isEnabled(), "not ready after selecting")
+    dialog.clear_selection_button.click()
+    check(first.selectedFeatureCount() == 0 and dialog.selection_count_label.text().startswith("0 of"), "not cleared")
+
+    ctx.stage = "follows the input layer"
+    dialog.point_layer_combo.setLayer(second)
+    check(iface.active is second, "the active layer did not follow the new input layer")
+    second.selectByIds([next(second.getFeatures()).id()])
+    check(dialog.selection_count_label.text().startswith("1 of 10"), dialog.selection_count_label.text())
+    dialog.clear_selection_button.click()
+    check(second.selectedFeatureCount() == 0, "Clear acted on another layer")
+    dialog.cleanup()
+    dialog.deleteLater()
+    project.removeAllMapLayers()
+    ctx.note("uses QGIS's Select Features action on the active layer; count, Clear and layer changes verified")
+
+
+def outside_boundary(x0, y0):
+    """A polygon layer well away from the wells."""
+    from qgis.core import QgsFeature, QgsGeometry, QgsRectangle, QgsVectorLayer
+
+    layer = QgsVectorLayer("Polygon?crs=EPSG:32633", "elsewhere", "memory")
+    feature = QgsFeature()
+    feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(x0 + 500, y0 + 500, x0 + 600, y0 + 600)))
+    layer.dataProvider().addFeature(feature)
+    layer.updateExtents()
+    return layer
+
+
+@test("Interpolation extent: reaching the boundary, TIN limits, IDW extrapolation")
+def t_extent(ctx):
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsRectangle, QgsVectorLayer
+
+    from contour_flow.core import options as opt
+    from fixtures import X0, Y0
+
+    box = QgsRectangle(X0 - 60, Y0 - 40, X0 + 280, Y0 + 260)  # larger than the 200 x 200 m well network
+    boundary = QgsVectorLayer("Polygon?crs=EPSG:32633", "large", "memory")
+    feature = QgsFeature()
+    feature.setGeometry(QgsGeometry.fromRect(box))
+    boundary.dataProvider().addFeature(feature)
+    boundary.updateExtents()
+    box_polygon = QgsGeometry.fromRect(box)  # keep alive: boundary() reads it
+    edge = QgsGeometry(box_polygon.constGet().boundary())
+    hull = gw_hull(ctx)
+
+    def reach(result):
+        return min(f.geometry().distance(edge) for f in result.contour_layer.getFeatures())
+
+    def outside_hull(result):
+        return max(f.geometry().difference(hull.buffer(1e-6, 4)).length() for f in result.contour_layer.getFeatures())
+
+    ctx.stage = "IDW, point network: stops short, says why"
+    result = run(gw_request(ctx, method=opt.METHOD_IDW, boundary_layer=boundary))
+    check(reach(result) > 30, f"IDW over the point network came within {reach(result):.1f} m of the boundary")
+    check(any("outside the interpolation extent" in w and not is_warning(w) for w in result.warnings), result.warnings)
+
+    ctx.stage = "IDW, boundary extent: reaches the edge, warns"
+    result = run(gw_request(ctx, method=opt.METHOD_IDW, boundary_layer=boundary, extent_mode=opt.EXTENT_BOUNDARY))
+    check(reach(result) < 1e-6, f"IDW over the boundary stops {reach(result):.3f} m short")
+    check(any(is_warning(w) and "IDW extrapolates" in w for w in result.warnings), result.warnings)
+    check(not any("stop before the boundary" in w for w in result.warnings), result.warnings)
+    check("outside it" in metadata_dict(result.contour_layer)["Data-support area"], "no support share in metadata")
+
+    ctx.stage = "TIN: never outside the hull"
+    for method in (opt.METHOD_TIN_LINEAR, opt.METHOD_TIN_CLOUGH_TOCHER):
+        for extent in (opt.EXTENT_POINTS, opt.EXTENT_BOUNDARY):
+            result = run(gw_request(ctx, method=method, boundary_layer=boundary, extent_mode=extent))
+            check(outside_hull(result) < 1e-6, f"{method}/{extent}: contours outside the hull")
+            check(any("TIN gives no values" in w and not is_warning(w) for w in result.warnings), result.warnings)
+            check(not any("extrapolates" in w for w in result.warnings), f"{method}: {result.warnings}")
+
+    ctx.stage = "Clough-Tocher: no false contours from QGIS's zeros outside the hull"
+    data = dict(point_layer=gw_layer(ctx), value_field="head", boundary_layer=boundary, extent_mode=opt.EXTENT_BOUNDARY,
+                surface_mode=opt.SURFACE_TEMPORARY)
+    linear = run(request(method=opt.METHOD_TIN_LINEAR, **data))
+    clough = run(request(method=opt.METHOD_TIN_CLOUGH_TOCHER, **data))
+    check(sorted(set(values(clough.contour_layer))) == sorted(set(values(linear.contour_layer))),
+          f"levels {sorted(set(values(clough.contour_layer)))[:5]}...")
+    check(clough.contour_layer.featureCount() == linear.contour_layer.featureCount(),
+          f"{clough.contour_layer.featureCount()} lines, TIN Linear has {linear.contour_layer.featureCount()}")
+    provider = clough.surface_layer.dataProvider()
+    for x, y in ((-30, 100), (240, 100), (100, 240), (100, -20)):
+        value, ok = provider.sample(QgsPointXY(X0 + x, Y0 + y), 1)
+        check(not ok, f"Clough-Tocher surface has the value {value} outside the network")
+    for x, y in ((30, 40), (100, 100), (170, 150)):  # the mask must not shift the grid
+        value, ok = provider.sample(QgsPointXY(X0 + x, Y0 + y), 1)
+        check(ok and abs(value - (100 - 0.01 * x + 0.01 * y)) < 0.02, f"surface at {(x, y)}: {value}")
+    expect_error(ctx, gw_request(ctx, boundary_layer=outside_boundary(X0, Y0), extent_mode=opt.EXTENT_BOUNDARY),
+                 "outside the convex hull")
+
+    ctx.stage = "boundary inside the network: contours reach its edge, no note"
+    inner = QgsVectorLayer("Polygon?crs=EPSG:32633", "inner", "memory")
+    feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(X0 + 30, Y0 + 30, X0 + 170, Y0 + 170)))
+    inner.dataProvider().addFeature(feature)
+    inner.updateExtents()
+    result = run(gw_request(ctx, boundary_layer=inner))
+    inner_polygon = next(inner.getFeatures()).geometry()
+    inner_edge = QgsGeometry(inner_polygon.constGet().boundary())
+    for f in result.contour_layer.getFeatures():
+        for line in (f.geometry().asMultiPolyline() if f.geometry().isMultipart() else [f.geometry().asPolyline()]):
+            gaps = [inner_edge.distance(QgsGeometry.fromPointXY(p)) for p in (line[0], line[-1])]
+            check(max(gaps) < 1e-6, f"contour {f['value']} ends {max(gaps):.3f} m inside the boundary")
+    check(not any("stop before" in w for w in result.warnings), result.warnings)
+
+    ctx.stage = "levels the surface never reaches are not drawn"
+    low, high = 98.0, 102.0  # head range of the fixture
+    result = run(gw_request(ctx, boundary_layer=boundary, extent_mode=opt.EXTENT_BOUNDARY))
+    check(all(low <= v <= high for v in values(result.contour_layer)), f"levels {sorted(set(values(result.contour_layer)))}")
+
+    ctx.stage = "concave boundary with smoothing: exact edge"
+    concave = QgsVectorLayer("Polygon?crs=EPSG:32633", "concave", "memory")
+    teeth = [(10, 10)] + [(10 + 4.5 * i, 10 if i % 2 else 90) for i in range(1, 40)] + [(190, 10), (190, 190), (10, 190)]
+    feature.setGeometry(QgsGeometry.fromPolygonXY([[QgsPointXY(X0 + x, Y0 + y) for x, y in teeth]]))
+    concave.dataProvider().addFeature(feature)
+    concave.updateExtents()
+    polygon = next(concave.getFeatures()).geometry()
+    result = run(gw_request(ctx, "gw_qa_wells", boundary_layer=concave, smoothing_mode=opt.SMOOTH_MEDIUM,
+                            method=opt.METHOD_IDW, keep_unsmoothed=True))
+    for layer in [result.contour_layer] + result.extra_layers:
+        out = sum(f.geometry().difference(polygon.buffer(1e-6, 2)).length() for f in layer.getFeatures())
+        check(out < 1e-6, f"{layer.name()}: {out:.4f} m outside a concave boundary")
+    ctx.note("IDW: 30+ m short over the point network, exact over the boundary (with warning); TIN never leaves the hull")
+
+
+@test("Styling: custom lines, labels, hidden classes")
+def t_custom_style(ctx):
+    from dataclasses import replace
+
+    from qgis.core import QgsPalLayerSettings  # noqa: F401 - keeps the labeling types loaded
+    from qgis.PyQt.QtCore import Qt
+
+    from contour_flow.core import options as opt
+
+    base = dict(point_layer=gw_layer(ctx), value_field="head", interval_mode="fixed", fixed_interval=0.5, major_every=2)
+    style = opt.ContourStyle(major_color="#aa0000", major_width=1.2, major_line="dash", minor_color="#00aa00",
+                             minor_width=0.1, minor_line="dot", label_color="#ffffff", label_size=11.0)
+    ctx.stage = "colors, widths, line styles"
+    result = run(request(style=style, label_mode=opt.LABELS_ALL, label_decimals=1, **base))
+    layer = result.contour_layer
+    got = classes(layer)
+    check(got[1][1:4] == ("#aa0000", 1.2, Qt.PenStyle.DashLine), f"major {got[1]}")
+    check(got[0][1:4] == ("#00aa00", 0.1, Qt.PenStyle.DotLine), f"minor {got[0]}")
+    labels = layer.labeling().settings()
+    check(labels.decimals == 1 and labels.format().color().name() == "#ffffff" and labels.format().size() == 11.0,
+          f"labels {labels.decimals} {labels.format().color().name()} {labels.format().size()}")
+    check(labels.format().buffer().enabled() and labels.format().buffer().color().name() == "#333333",
+          "white labels need a dark halo")
+    meta = metadata_dict(layer)
+    check(meta["Style preset"] == "Custom" and meta["Major contour lines"] == "#aa0000, 1.2 mm, dashed", f"{meta}")
+    layer = run(request(style=replace(style, major_line="dash dot", minor_line="solid", label_halo=False),
+                        label_mode=opt.LABELS_ALL, **base)).contour_layer
+    got = classes(layer)
+    check((got[1][3], got[0][3]) == (Qt.PenStyle.DashDotLine, Qt.PenStyle.SolidLine), f"line styles {got}")
+    check(not layer.labeling().settings().format().buffer().enabled(), "halo not switched off")
+
+    ctx.stage = "minor hidden, labels major only"
+    plain = run(request(**base)).contour_layer
+    hidden = replace(opt.preset_style(opt.STYLE_GROUNDWATER), show_minor=False)
+    result = run(request(style=hidden, label_mode=opt.LABELS_MAJOR, **base))
+    layer = result.contour_layer
+    check(sorted((f["value"], f["is_major"]) for f in layer.getFeatures()) ==
+          sorted((f["value"], f["is_major"]) for f in plain.getFeatures()), "hiding changed the features")
+    got = classes(layer)
+    check(got[0][0] is False and got[1][0] is True, f"visibility {got}")
+    majors = sorted({f"{f['value']:.2f}" for f in layer.getFeatures() if f["is_major"] == 1})
+    check(drawn_labels([layer]) == majors, f"labels {drawn_labels([layer])}, expected {majors}")
+    check("hidden by the renderer" in metadata_dict(layer)["Minor contour lines"], "not in the metadata")
+    check("Hidden lines: minor" in result.summary, f"summary {result.summary}")
+    layer.renderer().updateCategoryRenderState(layer.renderer().categoryIndexForValue(0), True)
+    check(classes(layer)[0][0] is True, "hidden class cannot be shown again")
+
+    ctx.stage = "minor hidden, labels all: labels stay"
+    layer = run(request(style=hidden, label_mode=opt.LABELS_ALL, **base)).contour_layer
+    everything = sorted({f"{f['value']:.2f}" for f in layer.getFeatures()})
+    check(drawn_labels([layer]) == everything, f"labels {drawn_labels([layer])}, expected {everything}")
+    check(classes(layer)[0][4] == 0.0, "minor lines are still drawn")
+
+    ctx.stage = "major hidden, no labels; both hidden warns"
+    layer = run(request(style=replace(hidden, show_minor=True, show_major=False), label_mode=opt.LABELS_NONE,
+                        **base)).contour_layer
+    got = classes(layer)
+    check(got[1][0] is False and got[0][0] is True and not layer.labelsEnabled(), f"{got}")
+    result = run(request(style=replace(hidden, show_major=False), **base))
+    check(any(is_warning(w) and "hidden" in w for w in result.warnings), result.warnings)
+
+    ctx.stage = "invalid styles are refused"
+    expect_error(ctx, request(style=replace(style, major_color="red"), **base), "color")
+    expect_error(ctx, request(style=replace(style, minor_line="wavy"), **base), "line style")
+    ctx.note("colors, widths, 4 line styles, label color/size/decimals/halo; hidden classes keep features and labels")
+
+
+@test("Source-point labels")
+def t_source_labels(ctx):
+    from qgis.core import (
+        QgsNullSymbolRenderer, QgsPalLayerSettings, QgsProject, QgsVectorLayerSimpleLabeling,
+    )
+
+    from contour_flow.core import options as opt
+    from contour_flow.core.input_validation import DUPLICATES_MEAN
+    from contour_flow.core.sources import is_derived
+    from fixtures import GW_VALID, GW_WELLS, gw_head
+
+    ctx.stage = "existing field; source labels untouched"
+    wells = gw_layer(ctx)
+    own = QgsPalLayerSettings()
+    own.fieldName = "well_id"
+    wells.setLabeling(QgsVectorLayerSimpleLabeling(own))
+    wells.setLabelsEnabled(True)
+    renderer_before, before = wells.renderer().dump(), [f.attributes() for f in wells.getFeatures()]
+    result = run(request(point_layer=wells, value_field="head", source_labels=True))
+    layer = result.source_values_layer
+    check(layer is not None and layer.name() == "Contour Source Values", f"layer {layer and layer.name()}")
+    check(wells.labelsEnabled() and wells.labeling().settings().fieldName == "well_id", "source labels were changed")
+    check(wells.renderer().dump() == renderer_before and [f.attributes() for f in wells.getFeatures()] == before
+          and not wells.isModified(), "the source layer was changed")
+    got = {f["source_id"]: f["value"] for f in layer.getFeatures()}
+    check(got == {f"MW-{i}": gw_head(dx, dy) for i, dx, dy in GW_WELLS}, f"values {got}")  # 4 unusable wells absent
+    check(isinstance(layer.renderer(), QgsNullSymbolRenderer), "point markers are drawn")
+    expected = sorted({f"[{gw_head(dx, dy):.2f}]" for _i, dx, dy in GW_WELLS})
+    check(drawn_labels([layer]) == expected, f"drawn {drawn_labels([layer])}, expected {expected}")
+    both = drawn_labels([wells, layer])
+    check(set(expected) <= set(both) and "MW-1" in both, f"well IDs and values should both show: {both}")
+
+    ctx.stage = "precision"
+    for decimals, label_decimals, text in ((opt.SOURCE_DECIMALS_SAME, 1, "[99.0]"), (3, 1, "[99.000]"), (0, 2, "[99]")):
+        layer = run(request(point_layer=wells, value_field="head", source_labels=True, label_decimals=label_decimals,
+                            source_label_decimals=decimals)).source_values_layer
+        check(text in drawn_labels([layer]), f"{decimals}/{label_decimals}: {drawn_labels([layer])}")
+
+    ctx.stage = "calculated heads"
+    result = run(request(point_layer=wells, calculate_head=True, mp_field="mp_elev", dtw_field="dtw",
+                         source_labels=True, source_label_color=opt.SOURCE_LABEL_BLUE))
+    layer = result.source_values_layer
+    check(layer.name() == "GW Source Values" and layer.featureCount() == GW_VALID, f"{layer.name()}")
+    check(all(abs(f["value"] - gw_head(*next((dx, dy) for i, dx, dy in GW_WELLS if f"MW-{i}" == f["source_id"]))) < 1e-9
+              for f in layer.getFeatures()), "labels do not carry the calculated heads")
+    check(drawn_labels([layer]) == expected, f"calculated labels {drawn_labels([layer])}")
+    meta = metadata_dict(layer)
+    check((meta["Source-point value labels"], meta["Source-label decimals"], meta["Source-label color"],
+           meta["Source-label values"]) == (True, 2, "Blue", "calculated groundwater elevation"), f"{meta}")
+
+    ctx.stage = "numeric text, selected only"
+    layer = run(request(point_layer=wells, value_field="wl_text", source_labels=True)).source_values_layer
+    check(layer.featureCount() == GW_VALID and drawn_labels([layer]) == expected, "text values")
+    wells.selectByExpression("\"well_id\" IN ('MW-1','MW-3','MW-7','MW-9','MW-15')")  # MW-15 is 'Dry'
+    layer = run(request(point_layer=wells, value_field="head", selected_only=True, source_labels=True)).source_values_layer
+    ids = sorted(f["source_id"] for f in layer.getFeatures())
+    check(ids == ["MW-1", "MW-3", "MW-7", "MW-9"], f"selected-only labels {ids}")
+    wells.removeSelection()
+
+    ctx.stage = "merged duplicates"
+    nested = {}
+    for mode in ("keep_first", DUPLICATES_MEAN):
+        layer = run(request(point_layer=gw_layer(ctx, "gw_qa_wells"), value_field="head", source_labels=True,
+                            duplicate_mode=mode)).source_values_layer
+        nested[mode] = next((f["source_id"], round(f["value"], 6)) for f in layer.getFeatures() if "MW-5" in f["source_id"])
+    check(nested == {"keep_first": ("MW-5", 100.0), DUPLICATES_MEAN: ("MW-5, MW-5D", 100.35)}, f"{nested}")
+
+    ctx.stage = "colors and halos"
+    for color, halo in ((opt.SOURCE_LABEL_BLUE, "#ffffff"), (opt.SOURCE_LABEL_BLACK, "#ffffff"),
+                        (opt.SOURCE_LABEL_WHITE, "#333333"), ("#12ab34", "#ffffff")):
+        layer = run(request(point_layer=wells, value_field="head", source_labels=True,
+                            source_label_color=color)).source_values_layer
+        fmt = layer.labeling().settings().format()
+        check((fmt.color().name(), fmt.buffer().color().name()) == (color, halo), f"{color}: {fmt.color().name()}")
+
+    ctx.stage = "GeoPackage"
+    gpkg = os.path.join(ctx.output, "source_values.gpkg")
+    result = run(request(point_layer=wells, value_field="head", source_labels=True, flow_arrows=True,
+                         output_mode=opt.OUTPUT_GEOPACKAGE, geopackage_path=gpkg))
+    layer = result.source_values_layer
+    check(layer.providerType() == "ogr" and is_derived(layer) and drawn_labels([layer]) == expected, "GeoPackage layer")
+
+    ctx.stage = "project: add, not offered as input, remove"
+    from contour_flow.ui import contour_dialog as cd
+
+    project = QgsProject.instance()
+    project.removeAllMapLayers()
+    project.addMapLayer(wells)
+    dialog = cd.ContourDialog()
+    temporary = run(request(point_layer=wells, value_field="head", source_labels=True)).source_values_layer
+    project.addMapLayer(temporary)
+    names = [dialog.point_layer_combo.itemText(i) for i in range(dialog.point_layer_combo.count())]
+    check(names == ["gw_wells"], f"derived layer offered as input: {names}")
+    project.removeMapLayer(temporary.id())
+    check(list(project.mapLayers()) == [wells.id()] and wells.labeling().settings().fieldName == "well_id",
+          "removing the label layer affected the source layer")
+    dialog.cleanup()
+    dialog.deleteLater()
+    project.removeAllMapLayers()
+
+    ctx.stage = "off by default; raster refused"
+    check(run(request(point_layer=gw_layer(ctx), value_field="head")).source_values_layer is None, "labels on by default")
+    expect_error(ctx, request(source_type="raster", raster_layer=ctx.raster, source_labels=True), "point layer")
+    ctx.note(f"{len(expected)} distinct bracketed labels drawn by QGIS; source layer labels, style and data unchanged")
+
+
+@test("Unified dialog: groundwater options, styling, labels")
+def t_unified_dialog(ctx):
+    from qgis.core import QgsProject
+    from qgis.PyQt.QtGui import QColor
+
     from contour_flow.core import options as opt
     from contour_flow.ui import contour_dialog as cd
 
     project = QgsProject.instance()
     project.removeAllMapLayers()
-    project.addMapLayers([gw_layer(ctx)])
+    project.addMapLayers([gw_layer(ctx), raster(ctx.raster_path, "gradient_dem")])
     dialog = cd.ContourDialog()
     dialog.show()
 
     def shown(widget):
         return not widget.isHidden()
 
-    ctx.stage = "General by default"
-    check(dialog.mode_combo.currentData() == gw.MODE_GENERAL, "dialog does not start in General mode")
-    check(not shown(dialog.gw_input_widget) and not shown(dialog.gw_group), "groundwater controls in General")
-    check(shown(dialog.value_field_combo) and shown(dialog.source_widget), "General controls hidden")
-    general_style = dialog.style_combo.currentData()
+    ctx.stage = "defaults"
+    check(not hasattr(dialog, "mode_combo"), "the mode selector is still there")
+    check(not any(c.isChecked() for c in (dialog.calculate_head_check, dialog.gw_qa_check, dialog.flow_arrows_check,
+                                          dialog.source_labels_check)), "optional features should be off")
+    check(dialog.style_combo.currentData() == opt.STYLE_NEUTRAL and dialog.smoothing_combo.currentData() == "none",
+          "generic defaults changed")
+    check(shown(dialog.method_combo) and not dialog.advanced_group.isAncestorOf(dialog.method_combo)
+          and [dialog.method_combo.itemData(i) for i in range(3)] ==
+          [opt.METHOD_TIN_LINEAR, opt.METHOD_TIN_CLOUGH_TOCHER, opt.METHOD_IDW], "method not in the main view")
+    for widget in (dialog.idw_power_spin, dialog.cell_size_spin, dialog.custom_extent_widget, dialog.buffer_spin,
+                   dialog.smooth_iterations_spin):
+        check(dialog.advanced_group.isAncestorOf(widget), f"{widget.objectName()} is not in Advanced")
+    for widget in (dialog.extent_mode_combo, dialog.smoothing_combo, dialog.surface_mode_combo):
+        check(not dialog.advanced_group.isAncestorOf(widget), f"{widget.objectName()} is in Advanced")
 
-    ctx.stage = "switch to Groundwater"
-    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(gw.MODE_GROUNDWATER))
-    check(shown(dialog.gw_input_widget) and shown(dialog.gw_group) and shown(dialog.advanced_gw_group),
-          "groundwater controls hidden")
-    check(not shown(dialog.value_field_combo) and not shown(dialog.source_widget), "General field still shown")
-    check(dialog.style_combo.currentData() == opt.STYLE_GROUNDWATER, "style not set to Groundwater")
-    check(dialog.smoothing_combo.currentData() == opt.SMOOTH_LIGHT, "smoothing not Light")
-    check(not dialog.flow_arrows_check.isChecked(), "flow arrows should be off by default")
-    items = [dialog.gw_head_combo.itemText(i) for i in range(dialog.gw_head_combo.count())]
-    check(any(t.startswith("wl_text — text field") for t in items), f"head choices {items}")
-    check(dialog.gw_head_combo.currentData() == "head", f"preselected head {dialog.gw_head_combo.currentData()}")
-    check(dialog.gw_mp_combo.currentData() == "mp_elev" and dialog.gw_dtw_combo.currentData() == "dtw",
-          f"preselected MP/DTW {dialog.gw_mp_combo.currentData()}/{dialog.gw_dtw_combo.currentData()}")
-    check(dialog.gw_ground_combo.currentData() == "ground", f"ground {dialog.gw_ground_combo.currentData()}")
+    ctx.stage = "fields"
+    items = [dialog.value_field_combo.itemText(i) for i in range(dialog.value_field_combo.count())]
+    check(any(t.startswith("wl_text — text field") for t in items) and "well_id" not in items, f"fields {items}")
+    check((dialog.value_field_combo.currentData(), dialog.mp_combo.currentData(), dialog.dtw_combo.currentData(),
+           dialog.gw_ground_combo.currentData()) == ("head", "mp_elev", "dtw", "ground"), "preselected fields")
 
-    ctx.stage = "summary and counts"
+    ctx.stage = "calculate groundwater elevation"
+    check(not shown(dialog.gw_fields_widget) and not shown(dialog.gw_ground_widget), "groundwater fields shown")
+    dialog.calculate_head_check.setChecked(True)
+    check(shown(dialog.gw_fields_widget) and not dialog.value_field_combo.isEnabled(), "calculation fields")
+    check(dialog.gw_qa_check.isChecked() and shown(dialog.gw_ground_widget), "QA not offered with the calculation")
+    check(dialog.style_combo.currentData() == opt.STYLE_GROUNDWATER and dialog.smoothing_combo.currentData() == "light"
+          and dialog.major_color_button.color().name() == "#1f5fbf", "groundwater defaults not applied")
+    check(dialog.source_color_combo.currentData() == opt.SOURCE_LABEL_BLUE, "source label color not blue")
     dialog._refresh_summary()
-    summary = dialog.summary_label.text()
-    check("Usable wells: <b>13</b>" in summary, f"summary {summary}")
-    check(dialog.gw_count_label.text() == "13 usable groundwater elevations / 4 skipped",
-          f"count label {dialog.gw_count_label.text()!r}")
+    check(dialog.value_count_label.text() == "13 usable groundwater elevations / 4 skipped", dialog.value_count_label.text())
+    check("mp_elev − dtw" in dialog.summary_label.text(), "calculation not in the summary")
+    dialog.gw_qa_check.setChecked(False)
+    check(dialog._build_request().calculate_head and not dialog._build_request().groundwater_qa, "QA cannot be unticked")
+    dialog.calculate_head_check.setChecked(False)
+    check(dialog.style_combo.currentData() == opt.STYLE_NEUTRAL and dialog.smoothing_combo.currentData() == "none"
+          and dialog.source_color_combo.currentData() == opt.SOURCE_LABEL_BLACK, "generic defaults not restored")
 
-    ctx.stage = "calculated, arrows"
-    dialog.gw_method_combo.setCurrentIndex(dialog.gw_method_combo.findData(gw.GW_CALCULATED))
-    check(shown(dialog.gw_mp_combo) and not shown(dialog.gw_head_combo), "calculated fields not shown")
-    check(not dialog.arrow_count_spin.isEnabled(), "arrow settings enabled while arrows are off")
-    dialog.flow_arrows_check.setChecked(True)
-    check(dialog.arrow_count_spin.isEnabled(), "arrow settings not enabled")
-    check(dialog.generate_button.isEnabled(), f"Generate disabled: {dialog.validation_label.text()}")
+    ctx.stage = "a user's choice is kept"
+    choose(dialog.style_combo, opt.STYLE_TOPOGRAPHIC)
+    dialog.style_combo.activated.emit(dialog.style_combo.currentIndex())  # as a click would
+    dialog.gw_qa_check.setChecked(True)
+    check(dialog.style_combo.currentData() == opt.STYLE_TOPOGRAPHIC, "the chosen style was overwritten")
+    dialog.gw_qa_check.setChecked(False)
+
+    ctx.stage = "presets fill the controls, edits become Custom"
+    choose(dialog.style_combo, opt.STYLE_GROUNDWATER)
+    check(dialog._current_style() == opt.preset_style(opt.STYLE_GROUNDWATER), f"{dialog._current_style()}")
+    dialog.minor_color_button.setColor(QColor("#808080"))
+    choose(dialog.minor_line_combo, "dash")
+    dialog.label_color_button.setColor(QColor("#222222"))
+    check(dialog.style_combo.currentData() == opt.STYLE_CUSTOM, f"preset {dialog.style_combo.currentText()}")
+    style = dialog._build_request().style
+    check((style.minor_color, style.minor_line, style.label_color) == ("#808080", "dash", "#222222"), f"{style}")
+    dialog.show_minor_check.setChecked(False)
+    dialog.source_labels_check.setChecked(True)
+    check(shown(dialog.source_labels_widget) and not shown(dialog.source_color_button), "source label controls")
+    choose(dialog.source_color_combo, cd.CUSTOM_COLOR)
+    dialog.source_color_button.setColor(QColor("#123456"))
+    check(shown(dialog.source_color_button), "custom color button hidden")
     req = dialog._build_request()
-    check(req.mode == gw.MODE_GROUNDWATER and req.gw_value_method == gw.GW_CALCULATED and req.flow_arrows,
-          "request does not reflect the dialog")
+    check((req.source_labels, req.source_label_color, req.source_label_decimals) == (True, "#123456", -1), f"{req}")
 
-    ctx.stage = "Generate"
+    ctx.stage = "arrows and Generate"
+    check(not shown(dialog.advanced_arrows_group), "arrow settings shown while arrows are off")
+    dialog.flow_arrows_check.setChecked(True)
+    check(shown(dialog.advanced_arrows_group), "arrow settings hidden while arrows are on")
+    check(dialog.generate_button.isEnabled(), f"Generate disabled: {dialog.validation_label.text()}")
     before = set(project.mapLayers())
     dialog.generate_button.click()
-    added = sorted(project.mapLayer(i).name() for i in set(project.mapLayers()) - before)
-    check(added == ["GW Contours", "GW Flow Direction"], f"added layers {added}")
+    added = {project.mapLayer(i).name(): project.mapLayer(i) for i in set(project.mapLayers()) - before}
+    check(sorted(added) == ["GW Contours", "GW Flow Direction", "GW Source Values"], f"added layers {sorted(added)}")
+    check(classes(added["GW Contours"])[0][0] is False, "minor contours not hidden")
 
-    ctx.stage = "back to General"
-    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(gw.MODE_GENERAL))
-    check(dialog.style_combo.currentData() == general_style, "General style not restored")
-    check(not dialog._build_request().flow_arrows, "flow arrows leak into General mode")
+    ctx.stage = "raster ignores point options"
+    dialog.raster_mode_radio.setChecked(True)
+    req = dialog._build_request()
+    check(not (req.groundwater or req.source_labels) and dialog.generate_button.isEnabled(), "point options leak into raster")
+    check(shown(dialog.boundary_layer_combo) and shown(dialog.styling_group), "boundary/styling hidden for rasters")
+
+    ctx.stage = "field changes are followed"
+    dialog.point_mode_radio.setChecked(True)
+    from qgis.core import QgsField
+    from qgis.PyQt.QtCore import QMetaType
+
+    memory = gw_layer(ctx).materialize(__import__("qgis.core", fromlist=["QgsFeatureRequest"]).QgsFeatureRequest())
+    project.addMapLayer(memory)
+    dialog.point_layer_combo.setLayer(memory)
+    memory.dataProvider().addAttributes([QgsField("extra", QMetaType.Type.Double)])
+    memory.updateFields()
+    check(dialog.value_field_combo.findData("extra") >= 0, "a new field is not offered")
+    project.removeMapLayer(memory.id())
     dialog.cleanup()
     dialog.close()
     dialog.deleteLater()
     project.removeAllMapLayers()
-    ctx.note("mode switch, numeric-text label, field preselection, counts, Generate adds contours + arrows")
+    ctx.note("one workflow; groundwater defaults apply and restore; user choices kept; Custom style; three layers generated")
 
 
 def main():

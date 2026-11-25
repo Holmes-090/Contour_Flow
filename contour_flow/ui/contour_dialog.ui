@@ -13,8 +13,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>480</width>
-    <height>760</height>
+    <width>520</width>
+    <height>860</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -24,7 +24,7 @@
    <item>
     <widget class="QLabel" name="intro_label">
      <property name="text">
-      <string>Create editable contour lines from points with a numeric field, or from a raster.</string>
+      <string>Create editable contour lines from point values or from a raster.</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>
@@ -53,29 +53,15 @@
           <item>
            <layout class="QFormLayout" name="source_form">
             <item row="0" column="0">
-             <widget class="QLabel" name="mode_caption">
-              <property name="text">
-               <string>Mode:</string>
-              </property>
-             </widget>
-            </item>
-            <item row="0" column="1">
-             <widget class="QComboBox" name="mode_combo">
-              <property name="toolTip">
-               <string>General: contour any numeric field or raster. Groundwater: monitoring wells to groundwater-elevation contours with groundwater QA checks and optional flow-direction arrows.</string>
-              </property>
-             </widget>
-            </item>
-            <item row="1" column="0">
              <widget class="QLabel" name="source_caption">
               <property name="text">
                <string>Source:</string>
               </property>
              </widget>
             </item>
-            <item row="1" column="1">
+            <item row="0" column="1">
              <widget class="QWidget" name="source_widget">
-              <layout class="QHBoxLayout" name="source_layout">
+              <layout class="QHBoxLayout" name="source_widget_layout">
                <property name="leftMargin">
                 <number>0</number>
                </property>
@@ -97,7 +83,7 @@
                   <bool>true</bool>
                  </property>
                  <property name="toolTip">
-                  <string>Interpolate a numeric field of a point layer, then contour the surface.</string>
+                  <string>Interpolate values of a point layer, then contour the surface.</string>
                  </property>
                 </widget>
                </item>
@@ -131,7 +117,19 @@
           </item>
           <item>
            <widget class="QWidget" name="point_input_widget">
-            <layout class="QFormLayout" name="point_input_layout">
+            <layout class="QFormLayout" name="point_input_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
              <item row="0" column="0">
               <widget class="QLabel" name="point_layer_caption">
                <property name="text">
@@ -150,9 +148,9 @@
               </widget>
              </item>
              <item row="1" column="1">
-              <widget class="QgsFieldComboBox" name="value_field_combo">
+              <widget class="QComboBox" name="value_field_combo">
                <property name="toolTip">
-                <string>Numeric field to contour, e.g. groundwater or ground elevation.</string>
+                <string>Numeric fields, and text fields whose values are mostly numbers. Text such as 'Dry' or 'N/A' is skipped and reported, never treated as 0.</string>
                </property>
               </widget>
              </item>
@@ -167,76 +165,71 @@
               <widget class="QComboBox" name="feature_mode_combo"/>
              </item>
              <item row="3" column="0" colspan="2">
-              <widget class="QLabel" name="selection_count_label">
-               <property name="text">
-                <string notr="true"/>
-               </property>
-              </widget>
-             </item>
-            </layout>
-           </widget>
-          </item>
-          <item>
-           <widget class="QWidget" name="gw_input_widget">
-            <layout class="QFormLayout" name="gw_input_layout">
-             <item row="0" column="0">
-              <widget class="QLabel" name="gw_method_caption">
-               <property name="text">
-                <string>Groundwater elevation:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="0" column="1">
-              <widget class="QComboBox" name="gw_method_combo">
-               <property name="toolTip">
-                <string>Use a field that already holds groundwater elevations (heads), or calculate them as measuring-point elevation minus depth to water. The layer is never changed.</string>
-               </property>
-              </widget>
-             </item>
-             <item row="1" column="0">
-              <widget class="QLabel" name="gw_head_caption">
-               <property name="text">
-                <string>Elevation field:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="1" column="1">
-              <widget class="QComboBox" name="gw_head_combo">
-               <property name="toolTip">
-                <string>Numeric fields, and text fields whose values are mostly numbers. Text such as 'Dry' or 'N/A' is skipped and reported, never treated as 0.</string>
-               </property>
-              </widget>
-             </item>
-             <item row="2" column="0">
-              <widget class="QLabel" name="gw_mp_caption">
-               <property name="text">
-                <string>Measuring-point elevation:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="2" column="1">
-              <widget class="QComboBox" name="gw_mp_combo">
-               <property name="toolTip">
-                <string>Elevation of the measuring point (e.g. top of casing), same datum and units as the result.</string>
-               </property>
-              </widget>
-             </item>
-             <item row="3" column="0">
-              <widget class="QLabel" name="gw_dtw_caption">
-               <property name="text">
-                <string>Depth to water:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="3" column="1">
-              <widget class="QComboBox" name="gw_dtw_combo">
-               <property name="toolTip">
-                <string>Depth to water below the measuring point (positive downwards).</string>
-               </property>
+              <widget class="QWidget" name="selection_widget">
+               <layout class="QHBoxLayout" name="selection_widget_layout">
+                <property name="leftMargin">
+                 <number>0</number>
+                </property>
+                <property name="topMargin">
+                 <number>0</number>
+                </property>
+                <property name="rightMargin">
+                 <number>0</number>
+                </property>
+                <property name="bottomMargin">
+                 <number>0</number>
+                </property>
+                <item>
+                 <widget class="QPushButton" name="select_on_map_button">
+                  <property name="text">
+                   <string>Select on Map</string>
+                  </property>
+                  <property name="autoDefault">
+                   <bool>false</bool>
+                  </property>
+                  <property name="toolTip">
+                   <string>Make this layer active and switch QGIS to its Select Features tool.</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="clear_selection_button">
+                  <property name="text">
+                   <string>Clear</string>
+                  </property>
+                  <property name="autoDefault">
+                   <bool>false</bool>
+                  </property>
+                  <property name="toolTip">
+                   <string>Clear this layer's selection.</string>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QLabel" name="selection_count_label">
+                  <property name="text">
+                   <string notr="true"/>
+                  </property>
+                 </widget>
+                </item>
+                <item>
+                 <spacer name="selection_spacer">
+                  <property name="orientation">
+                   <enum>Qt::Horizontal</enum>
+                  </property>
+                  <property name="sizeHint" stdset="0">
+                   <size>
+                    <width>40</width>
+                    <height>20</height>
+                   </size>
+                  </property>
+                 </spacer>
+                </item>
+               </layout>
               </widget>
              </item>
              <item row="4" column="0" colspan="2">
-              <widget class="QLabel" name="gw_count_label">
+              <widget class="QLabel" name="value_count_label">
                <property name="text">
                 <string notr="true"/>
                </property>
@@ -250,7 +243,19 @@
           </item>
           <item>
            <widget class="QWidget" name="raster_input_widget">
-            <layout class="QFormLayout" name="raster_input_layout">
+            <layout class="QFormLayout" name="raster_input_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
              <item row="0" column="0">
               <widget class="QLabel" name="raster_layer_caption">
                <property name="text">
@@ -278,23 +283,144 @@
         </widget>
        </item>
        <item>
-        <widget class="QGroupBox" name="boundary_group">
+        <widget class="QGroupBox" name="gw_values_group">
          <property name="title">
-          <string>Boundary (optional)</string>
+          <string>Groundwater values (optional)</string>
          </property>
-         <layout class="QFormLayout" name="boundary_layout">
-          <item row="0" column="0">
-           <widget class="QLabel" name="boundary_layer_caption">
+         <layout class="QVBoxLayout" name="gw_values_layout">
+          <item>
+           <widget class="QCheckBox" name="calculate_head_check">
             <property name="text">
-             <string>Clip to polygon:</string>
+             <string>Calculate groundwater elevation</string>
+            </property>
+            <property name="toolTip">
+             <string>Use measuring-point elevation minus depth to water instead of an existing field. The layer is not changed.</string>
             </property>
            </widget>
           </item>
-          <item row="0" column="1">
-           <widget class="QgsMapLayerComboBox" name="boundary_layer_combo">
-            <property name="toolTip">
-             <string>Contours are clipped exactly to this polygon layer. Any CRS.</string>
-            </property>
+          <item>
+           <widget class="QWidget" name="gw_fields_widget">
+            <layout class="QFormLayout" name="gw_fields_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item row="0" column="0">
+              <widget class="QLabel" name="mp_caption">
+               <property name="text">
+                <string>Measuring-point / TOC elevation:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="0" column="1">
+              <widget class="QComboBox" name="mp_combo">
+               <property name="toolTip">
+                <string>Elevation of the measuring point (e.g. top of casing).</string>
+               </property>
+              </widget>
+             </item>
+             <item row="1" column="0">
+              <widget class="QLabel" name="dtw_caption">
+               <property name="text">
+                <string>Depth to water:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="1" column="1">
+              <widget class="QComboBox" name="dtw_combo">
+               <property name="toolTip">
+                <string>Depth to water below the measuring point (positive downwards).</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="interpolation_group">
+         <property name="title">
+          <string>Interpolation</string>
+         </property>
+         <layout class="QVBoxLayout" name="interpolation_layout">
+          <item>
+           <widget class="QWidget" name="interpolation_widget">
+            <layout class="QFormLayout" name="interpolation_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item row="0" column="0">
+              <widget class="QLabel" name="method_caption">
+               <property name="text">
+                <string>Method:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="0" column="1">
+              <widget class="QComboBox" name="method_combo"/>
+             </item>
+             <item row="1" column="0">
+              <widget class="QLabel" name="extent_mode_caption">
+               <property name="text">
+                <string>Interpolation extent:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="1" column="1">
+              <widget class="QComboBox" name="extent_mode_combo"/>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="boundary_widget">
+            <layout class="QFormLayout" name="boundary_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item row="0" column="0">
+              <widget class="QLabel" name="boundary_layer_caption">
+               <property name="text">
+                <string>Clip to polygon:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="0" column="1">
+              <widget class="QgsMapLayerComboBox" name="boundary_layer_combo">
+               <property name="toolTip">
+                <string>Optional. Contours are clipped exactly to this polygon layer. Any CRS. Clipping only cuts contours off; the interpolation extent decides how far they reach.</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
            </widget>
           </item>
          </layout>
@@ -370,6 +496,299 @@
            </widget>
           </item>
           <item row="3" column="0">
+           <widget class="QLabel" name="major_every_caption">
+            <property name="text">
+             <string>Major contour every:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="1">
+           <widget class="QWidget" name="major_widget">
+            <layout class="QHBoxLayout" name="major_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QCheckBox" name="major_auto_check">
+               <property name="text">
+                <string>Automatic</string>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
+               </property>
+               <property name="toolTip">
+                <string>Major contours on round numbers: every 1, 10, 100... units (or 5 for interval 1).</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QSpinBox" name="major_every_spin">
+               <property name="minimum">
+                <number>1</number>
+               </property>
+               <property name="maximum">
+                <number>1000</number>
+               </property>
+               <property name="value">
+                <number>5</number>
+               </property>
+               <property name="toolTip">
+                <string>Every Nth level is a major contour (field is_major = 1).</string>
+               </property>
+               <property name="suffix">
+                <string> intervals</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <spacer name="major_spacer">
+               <property name="orientation">
+                <enum>Qt::Horizontal</enum>
+               </property>
+               <property name="sizeHint" stdset="0">
+                <size>
+                 <width>40</width>
+                 <height>20</height>
+                </size>
+               </property>
+              </spacer>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item row="4" column="0">
+           <widget class="QLabel" name="show_caption">
+            <property name="text">
+             <string>Show lines:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="1">
+           <widget class="QWidget" name="show_widget">
+            <layout class="QHBoxLayout" name="show_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QCheckBox" name="show_major_check">
+               <property name="text">
+                <string>Major</string>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
+               </property>
+               <property name="toolTip">
+                <string>Hidden lines stay in the layer; tick their class in the layer tree to show them.</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QCheckBox" name="show_minor_check">
+               <property name="text">
+                <string>Minor</string>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
+               </property>
+               <property name="toolTip">
+                <string>Hidden lines stay in the layer; tick their class in the layer tree to show them.</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <spacer name="show_spacer">
+               <property name="orientation">
+                <enum>Qt::Horizontal</enum>
+               </property>
+               <property name="sizeHint" stdset="0">
+                <size>
+                 <width>40</width>
+                 <height>20</height>
+                </size>
+               </property>
+              </spacer>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item row="5" column="0">
+           <widget class="QLabel" name="smoothing_caption">
+            <property name="text">
+             <string>Smoothing:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="1">
+           <widget class="QComboBox" name="smoothing_combo">
+            <property name="toolTip">
+             <string>Rounds contour corners for readability. Changes line geometry only and does not make contours more accurate.</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="styling_group">
+         <property name="title">
+          <string>Styling</string>
+         </property>
+         <layout class="QFormLayout" name="styling_layout">
+          <item row="0" column="0">
+           <widget class="QLabel" name="style_caption">
+            <property name="text">
+             <string>Preset:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QComboBox" name="style_combo">
+            <property name="toolTip">
+             <string>Fills the controls below. Changing any of them makes the style Custom.</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="major_style_caption">
+            <property name="text">
+             <string>Major lines:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QWidget" name="major_style_widget">
+            <layout class="QHBoxLayout" name="major_style_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QgsColorButton" name="major_color_button">
+               <property name="toolTip">
+                <string>Major contour color</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QDoubleSpinBox" name="major_width_spin">
+               <property name="decimals">
+                <number>2</number>
+               </property>
+               <property name="minimum">
+                <double>0.05</double>
+               </property>
+               <property name="maximum">
+                <double>5.0</double>
+               </property>
+               <property name="value">
+                <double>0.6</double>
+               </property>
+               <property name="toolTip">
+                <string>Major line width</string>
+               </property>
+               <property name="suffix">
+                <string> mm</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QComboBox" name="major_line_combo">
+               <property name="toolTip">
+                <string>Major line style</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="minor_style_caption">
+            <property name="text">
+             <string>Minor lines:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="QWidget" name="minor_style_widget">
+            <layout class="QHBoxLayout" name="minor_style_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QgsColorButton" name="minor_color_button">
+               <property name="toolTip">
+                <string>Minor contour color</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QDoubleSpinBox" name="minor_width_spin">
+               <property name="decimals">
+                <number>2</number>
+               </property>
+               <property name="minimum">
+                <double>0.05</double>
+               </property>
+               <property name="maximum">
+                <double>5.0</double>
+               </property>
+               <property name="value">
+                <double>0.25</double>
+               </property>
+               <property name="toolTip">
+                <string>Minor line width</string>
+               </property>
+               <property name="suffix">
+                <string> mm</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QComboBox" name="minor_line_combo">
+               <property name="toolTip">
+                <string>Minor line style</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item row="3" column="0">
            <widget class="QLabel" name="label_mode_caption">
             <property name="text">
              <string>Labels:</string>
@@ -380,29 +799,238 @@
            <widget class="QComboBox" name="label_mode_combo"/>
           </item>
           <item row="4" column="0">
-           <widget class="QLabel" name="style_caption">
+           <widget class="QLabel" name="label_style_caption">
             <property name="text">
-             <string>Style:</string>
+             <string>Label text:</string>
             </property>
            </widget>
           </item>
           <item row="4" column="1">
-           <widget class="QComboBox" name="style_combo">
-            <property name="toolTip">
-             <string>Colour preset. Minor lines thin, major lines thick.</string>
-            </property>
+           <widget class="QWidget" name="label_style_widget">
+            <layout class="QHBoxLayout" name="label_style_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QgsColorButton" name="label_color_button">
+               <property name="toolTip">
+                <string>Label color</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QDoubleSpinBox" name="label_size_spin">
+               <property name="decimals">
+                <number>1</number>
+               </property>
+               <property name="minimum">
+                <double>4.0</double>
+               </property>
+               <property name="maximum">
+                <double>40.0</double>
+               </property>
+               <property name="value">
+                <double>8.0</double>
+               </property>
+               <property name="toolTip">
+                <string>Label size</string>
+               </property>
+               <property name="suffix">
+                <string> pt</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QSpinBox" name="label_decimals_spin">
+               <property name="minimum">
+                <number>0</number>
+               </property>
+               <property name="maximum">
+                <number>6</number>
+               </property>
+               <property name="value">
+                <number>2</number>
+               </property>
+               <property name="toolTip">
+                <string>Label decimals</string>
+               </property>
+               <property name="suffix">
+                <string> decimals</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QCheckBox" name="label_halo_check">
+               <property name="text">
+                <string>Halo</string>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
+               </property>
+               <property name="toolTip">
+                <string>Draw a halo behind labels (white, or dark for light text).</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
            </widget>
           </item>
          </layout>
         </widget>
        </item>
        <item>
-        <widget class="QGroupBox" name="gw_group">
+        <widget class="QGroupBox" name="source_labels_group">
          <property name="title">
-          <string>Groundwater</string>
+          <string>Source-point labels (optional)</string>
          </property>
-         <layout class="QFormLayout" name="gw_layout">
-          <item row="0" column="0" colspan="2">
+         <layout class="QVBoxLayout" name="source_labels_layout">
+          <item>
+           <widget class="QCheckBox" name="source_labels_check">
+            <property name="text">
+             <string>Show source-point elevation labels</string>
+            </property>
+            <property name="toolTip">
+             <string>Adds a separate layer that labels every point used with the value used, e.g. [124.24]. Your point layer and its labels are not changed.</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="source_labels_widget">
+            <layout class="QFormLayout" name="source_labels_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item row="0" column="0">
+              <widget class="QLabel" name="source_color_caption">
+               <property name="text">
+                <string>Color:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="0" column="1">
+              <widget class="QWidget" name="source_color_widget">
+               <layout class="QHBoxLayout" name="source_color_widget_layout">
+                <property name="leftMargin">
+                 <number>0</number>
+                </property>
+                <property name="topMargin">
+                 <number>0</number>
+                </property>
+                <property name="rightMargin">
+                 <number>0</number>
+                </property>
+                <property name="bottomMargin">
+                 <number>0</number>
+                </property>
+                <item>
+                 <widget class="QComboBox" name="source_color_combo"/>
+                </item>
+                <item>
+                 <widget class="QgsColorButton" name="source_color_button">
+                  <property name="toolTip">
+                   <string>Custom label color</string>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
+              </widget>
+             </item>
+             <item row="1" column="0">
+              <widget class="QLabel" name="source_decimals_caption">
+               <property name="text">
+                <string>Precision:</string>
+               </property>
+              </widget>
+             </item>
+             <item row="1" column="1">
+              <widget class="QSpinBox" name="source_decimals_spin">
+               <property name="minimum">
+                <number>-1</number>
+               </property>
+               <property name="maximum">
+                <number>6</number>
+               </property>
+               <property name="value">
+                <number>-1</number>
+               </property>
+               <property name="toolTip">
+                <string>Same as contour labels, or a number of decimals.</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="gw_interpretation_group">
+         <property name="title">
+          <string>Groundwater interpretation (optional)</string>
+         </property>
+         <layout class="QVBoxLayout" name="gw_interpretation_layout">
+          <item>
+           <widget class="QCheckBox" name="gw_qa_check">
+            <property name="text">
+             <string>Run groundwater QA checks</string>
+            </property>
+            <property name="toolTip">
+             <string>Nested wells, groundwater above ground, negative depth to water, and wells far off the site-wide trend. Wells are flagged, never removed.</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="gw_ground_widget">
+            <layout class="QFormLayout" name="gw_ground_widget_layout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item row="0" column="0">
+              <widget class="QLabel" name="gw_ground_caption">
+               <property name="text">
+                <string>Ground elevation (QA only):</string>
+               </property>
+              </widget>
+             </item>
+             <item row="0" column="1">
+              <widget class="QComboBox" name="gw_ground_combo">
+               <property name="toolTip">
+                <string>Optional. Used only to flag groundwater elevations above ground; never used in the interpolation.</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
            <widget class="QCheckBox" name="flow_arrows_check">
             <property name="text">
              <string>Generate flow arrows</string>
@@ -459,6 +1087,30 @@
             </property>
            </widget>
           </item>
+          <item row="3" column="0">
+           <widget class="QLabel" name="surface_mode_caption">
+            <property name="text">
+             <string>Surface raster:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="1">
+           <widget class="QComboBox" name="surface_mode_combo">
+            <property name="toolTip">
+             <string>Also keep the interpolated surface the contours are drawn from.</string>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="0">
+           <widget class="QLabel" name="surface_file_caption">
+            <property name="text">
+             <string>GeoTIFF:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="1">
+           <widget class="QgsFileWidget" name="surface_file_widget"/>
+          </item>
          </layout>
         </widget>
        </item>
@@ -471,30 +1123,20 @@
           <item>
            <widget class="QGroupBox" name="advanced_interpolation_group">
             <property name="title">
-             <string>Interpolation (point input)</string>
+             <string>Interpolation</string>
             </property>
             <property name="flat">
              <bool>true</bool>
             </property>
             <layout class="QFormLayout" name="advanced_interpolation_layout">
              <item row="0" column="0">
-              <widget class="QLabel" name="method_caption">
-               <property name="text">
-                <string>Method:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="0" column="1">
-              <widget class="QComboBox" name="method_combo"/>
-             </item>
-             <item row="1" column="0">
               <widget class="QLabel" name="idw_power_caption">
                <property name="text">
                 <string>IDW power:</string>
                </property>
               </widget>
              </item>
-             <item row="1" column="1">
+             <item row="0" column="1">
               <widget class="QDoubleSpinBox" name="idw_power_spin">
                <property name="decimals">
                 <number>2</number>
@@ -513,7 +1155,7 @@
                </property>
               </widget>
              </item>
-             <item row="2" column="0" colspan="2">
+             <item row="1" column="0" colspan="2">
               <widget class="QCheckBox" name="cell_size_auto_check">
                <property name="text">
                 <string>Automatic cell size</string>
@@ -526,14 +1168,14 @@
                </property>
               </widget>
              </item>
-             <item row="3" column="0">
+             <item row="2" column="0">
               <widget class="QLabel" name="cell_size_caption">
                <property name="text">
                 <string>Cell size:</string>
                </property>
               </widget>
              </item>
-             <item row="3" column="1">
+             <item row="2" column="1">
               <widget class="QDoubleSpinBox" name="cell_size_spin">
                <property name="decimals">
                 <number>6</number>
@@ -552,40 +1194,14 @@
                </property>
               </widget>
              </item>
-            </layout>
-           </widget>
-          </item>
-          <item>
-           <widget class="QGroupBox" name="advanced_extent_group">
-            <property name="title">
-             <string>Extent (point input)</string>
-            </property>
-            <property name="flat">
-             <bool>true</bool>
-            </property>
-            <layout class="QFormLayout" name="advanced_extent_layout">
-             <item row="0" column="0">
-              <widget class="QLabel" name="extent_mode_caption">
-               <property name="text">
-                <string>Interpolate over:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="0" column="1">
-              <widget class="QComboBox" name="extent_mode_combo">
-               <property name="toolTip">
-                <string>Where the surface is computed. Values outside the measured points are less certain.</string>
-               </property>
-              </widget>
-             </item>
-             <item row="1" column="0">
+             <item row="3" column="0">
               <widget class="QLabel" name="buffer_caption">
                <property name="text">
-                <string>Hull buffer:</string>
+                <string>Network buffer:</string>
                </property>
               </widget>
              </item>
-             <item row="1" column="1">
+             <item row="3" column="1">
               <widget class="QDoubleSpinBox" name="buffer_spin">
                <property name="decimals">
                 <number>4</number>
@@ -600,40 +1216,28 @@
                 <double>10.0</double>
                </property>
                <property name="toolTip">
-                <string>Distance around the convex hull, in the point layer's CRS units.</string>
+                <string>Distance around the point network, in the point layer's CRS units.</string>
                </property>
               </widget>
              </item>
-             <item row="2" column="0">
+             <item row="4" column="0">
               <widget class="QLabel" name="custom_extent_caption">
                <property name="text">
                 <string>Custom extent:</string>
                </property>
               </widget>
              </item>
-             <item row="2" column="1">
+             <item row="4" column="1">
               <widget class="QgsExtentWidget" name="custom_extent_widget"/>
              </item>
-            </layout>
-           </widget>
-          </item>
-          <item>
-           <widget class="QGroupBox" name="advanced_points_group">
-            <property name="title">
-             <string>Duplicate locations (point input)</string>
-            </property>
-            <property name="flat">
-             <bool>true</bool>
-            </property>
-            <layout class="QFormLayout" name="advanced_points_layout">
-             <item row="0" column="0">
+             <item row="5" column="0">
               <widget class="QLabel" name="duplicate_mode_caption">
                <property name="text">
                 <string>Several points at one location:</string>
                </property>
               </widget>
              </item>
-             <item row="0" column="1">
+             <item row="5" column="1">
               <widget class="QComboBox" name="duplicate_mode_combo">
                <property name="toolTip">
                 <string>Different values at the same location may be different wells, screens or intervals.</string>
@@ -673,95 +1277,22 @@
            </widget>
           </item>
           <item>
-           <widget class="QGroupBox" name="advanced_contours_group">
+           <widget class="QGroupBox" name="advanced_smoothing_group">
             <property name="title">
-             <string>Contour lines</string>
+             <string>Smoothing</string>
             </property>
             <property name="flat">
              <bool>true</bool>
             </property>
-            <layout class="QFormLayout" name="advanced_contours_layout">
-             <item row="0" column="0" colspan="2">
-              <widget class="QCheckBox" name="major_auto_check">
-               <property name="text">
-                <string>Automatic major contours</string>
-               </property>
-               <property name="checked">
-                <bool>true</bool>
-               </property>
-               <property name="toolTip">
-                <string>Major contours on round numbers: every 1, 10, 100... units (or 5 for interval 1).</string>
-               </property>
-              </widget>
-             </item>
-             <item row="1" column="0">
-              <widget class="QLabel" name="major_every_caption">
-               <property name="text">
-                <string>Major contour every:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="1" column="1">
-              <widget class="QSpinBox" name="major_every_spin">
-               <property name="minimum">
-                <number>1</number>
-               </property>
-               <property name="maximum">
-                <number>1000</number>
-               </property>
-               <property name="value">
-                <number>5</number>
-               </property>
-               <property name="toolTip">
-                <string>Every Nth level is a major contour (field is_major = 1), drawn thicker.</string>
-               </property>
-               <property name="suffix">
-                <string> intervals</string>
-               </property>
-              </widget>
-             </item>
-             <item row="2" column="0">
-              <widget class="QLabel" name="label_decimals_caption">
-               <property name="text">
-                <string>Label decimals:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="2" column="1">
-              <widget class="QSpinBox" name="label_decimals_spin">
-               <property name="minimum">
-                <number>0</number>
-               </property>
-               <property name="maximum">
-                <number>6</number>
-               </property>
-               <property name="value">
-                <number>2</number>
-               </property>
-              </widget>
-             </item>
-             <item row="3" column="0">
-              <widget class="QLabel" name="smoothing_caption">
-               <property name="text">
-                <string>Smoothing:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="3" column="1">
-              <widget class="QComboBox" name="smoothing_combo">
-               <property name="toolTip">
-                <string>Rounds contour corners. Changes line geometry only, never the source values or the surface.</string>
-               </property>
-              </widget>
-             </item>
-             <item row="4" column="0">
+            <layout class="QFormLayout" name="advanced_smoothing_layout">
+             <item row="0" column="0">
               <widget class="QLabel" name="smooth_iterations_caption">
                <property name="text">
-                <string>Iterations:</string>
+                <string>Iterations (Custom):</string>
                </property>
               </widget>
              </item>
-             <item row="4" column="1">
+             <item row="0" column="1">
               <widget class="QSpinBox" name="smooth_iterations_spin">
                <property name="minimum">
                 <number>1</number>
@@ -774,14 +1305,14 @@
                </property>
               </widget>
              </item>
-             <item row="5" column="0">
+             <item row="1" column="0">
               <widget class="QLabel" name="smooth_offset_caption">
                <property name="text">
-                <string>Offset:</string>
+                <string>Offset (Custom):</string>
                </property>
               </widget>
              </item>
-             <item row="5" column="1">
+             <item row="1" column="1">
               <widget class="QDoubleSpinBox" name="smooth_offset_spin">
                <property name="decimals">
                 <number>2</number>
@@ -800,7 +1331,7 @@
                </property>
               </widget>
              </item>
-             <item row="6" column="0" colspan="2">
+             <item row="2" column="0" colspan="2">
               <widget class="QCheckBox" name="keep_unsmoothed_check">
                <property name="text">
                 <string>Also keep an unsmoothed copy</string>
@@ -811,36 +1342,22 @@
            </widget>
           </item>
           <item>
-           <widget class="QGroupBox" name="advanced_gw_group">
+           <widget class="QGroupBox" name="advanced_arrows_group">
             <property name="title">
-             <string>Groundwater: QA and flow arrows</string>
+             <string>Flow arrows</string>
             </property>
             <property name="flat">
              <bool>true</bool>
             </property>
-            <layout class="QFormLayout" name="advanced_gw_layout">
+            <layout class="QFormLayout" name="advanced_arrows_layout">
              <item row="0" column="0">
-              <widget class="QLabel" name="gw_ground_caption">
-               <property name="text">
-                <string>Ground elevation (QA only):</string>
-               </property>
-              </widget>
-             </item>
-             <item row="0" column="1">
-              <widget class="QComboBox" name="gw_ground_combo">
-               <property name="toolTip">
-                <string>Optional. Used only to flag groundwater elevations above ground; never used in the interpolation.</string>
-               </property>
-              </widget>
-             </item>
-             <item row="1" column="0">
               <widget class="QLabel" name="arrow_count_caption">
                <property name="text">
                 <string>Approximate arrows:</string>
                </property>
               </widget>
              </item>
-             <item row="1" column="1">
+             <item row="0" column="1">
               <widget class="QSpinBox" name="arrow_count_spin">
                <property name="minimum">
                 <number>1</number>
@@ -856,28 +1373,28 @@
                </property>
               </widget>
              </item>
-             <item row="2" column="0">
+             <item row="1" column="0">
               <widget class="QLabel" name="arrow_scaling_caption">
                <property name="text">
                 <string>Arrow length:</string>
                </property>
               </widget>
              </item>
-             <item row="2" column="1">
+             <item row="1" column="1">
               <widget class="QComboBox" name="arrow_scaling_combo">
                <property name="toolTip">
                 <string>Uniform: all arrows the same length. Scaled: longer where the hydraulic gradient is steeper (50-100 % of the arrow size).</string>
                </property>
               </widget>
              </item>
-             <item row="3" column="0">
+             <item row="2" column="0">
               <widget class="QLabel" name="arrow_length_caption">
                <property name="text">
                 <string>Arrow size:</string>
                </property>
               </widget>
              </item>
-             <item row="3" column="1">
+             <item row="2" column="1">
               <widget class="QDoubleSpinBox" name="arrow_length_spin">
                <property name="decimals">
                 <number>2</number>
@@ -899,28 +1416,28 @@
                </property>
               </widget>
              </item>
-             <item row="4" column="0">
+             <item row="3" column="0">
               <widget class="QLabel" name="arrow_support_caption">
                <property name="text">
                 <string>Draw arrows:</string>
                </property>
               </widget>
              </item>
-             <item row="4" column="1">
+             <item row="3" column="1">
               <widget class="QComboBox" name="arrow_support_combo">
                <property name="toolTip">
                 <string>Where arrows may be drawn. The well network (convex hull) is the most defensible area.</string>
                </property>
               </widget>
              </item>
-             <item row="5" column="0">
+             <item row="4" column="0">
               <widget class="QLabel" name="arrow_buffer_caption">
                <property name="text">
                 <string>Arrow hull buffer:</string>
                </property>
               </widget>
              </item>
-             <item row="5" column="1">
+             <item row="4" column="1">
               <widget class="QDoubleSpinBox" name="arrow_buffer_spin">
                <property name="decimals">
                 <number>4</number>
@@ -938,38 +1455,6 @@
                 <string>Distance around the well network, in the point layer's CRS units.</string>
                </property>
               </widget>
-             </item>
-            </layout>
-           </widget>
-          </item>
-          <item>
-           <widget class="QGroupBox" name="advanced_surface_group">
-            <property name="title">
-             <string>Interpolated surface (point input)</string>
-            </property>
-            <property name="flat">
-             <bool>true</bool>
-            </property>
-            <layout class="QFormLayout" name="advanced_surface_layout">
-             <item row="0" column="0">
-              <widget class="QLabel" name="surface_mode_caption">
-               <property name="text">
-                <string>Surface raster:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="0" column="1">
-              <widget class="QComboBox" name="surface_mode_combo"/>
-             </item>
-             <item row="1" column="0">
-              <widget class="QLabel" name="surface_file_caption">
-               <property name="text">
-                <string>GeoTIFF:</string>
-               </property>
-              </widget>
-             </item>
-             <item row="1" column="1">
-              <widget class="QgsFileWidget" name="surface_file_widget"/>
              </item>
             </layout>
            </widget>
@@ -1151,13 +1636,13 @@
    <header>qgis.gui</header>
   </customwidget>
   <customwidget>
-   <class>QgsFieldComboBox</class>
+   <class>QgsRasterBandComboBox</class>
    <extends>QComboBox</extends>
    <header>qgis.gui</header>
   </customwidget>
   <customwidget>
-   <class>QgsRasterBandComboBox</class>
-   <extends>QComboBox</extends>
+   <class>QgsColorButton</class>
+   <extends>QToolButton</extends>
    <header>qgis.gui</header>
   </customwidget>
   <customwidget>

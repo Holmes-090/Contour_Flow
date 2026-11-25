@@ -9,6 +9,7 @@ the value is usable.
 import math
 import os
 import re
+from dataclasses import dataclass, replace
 
 # ------------------------------------------------------------ interpolation
 
@@ -50,15 +51,21 @@ EXTENT_BUFFERED_HULL = "buffered_hull"
 EXTENT_BOUNDARY = "boundary"
 EXTENT_CUSTOM = "custom"
 EXTENT_LABELS = {
-    EXTENT_POINTS: "Bounding box of usable points",
-    EXTENT_HULL: "Convex hull of usable points",
-    EXTENT_BUFFERED_HULL: "Convex hull + buffer",
+    EXTENT_POINTS: "Point network (bounding box)",
+    EXTENT_HULL: "Point network (convex hull)",
+    EXTENT_BUFFERED_HULL: "Point network + buffer",
     EXTENT_BOUNDARY: "Boundary polygon",
     EXTENT_CUSTOM: "Custom extent",
 }
-
-#: Extent modes whose area is a polygon, so the result is clipped to it.
-POLYGON_EXTENT_MODES = (EXTENT_HULL, EXTENT_BUFFERED_HULL, EXTENT_BOUNDARY)
+EXTENT_TOOLTIPS = {
+    EXTENT_POINTS: "Interpolate over the rectangle around the points. TIN has values only inside the points' hull.",
+    EXTENT_HULL: "Interpolate and keep contours only inside the points' convex hull: the area the data supports.",
+    EXTENT_BUFFERED_HULL: "The convex hull plus a distance (set in Advanced settings). Beyond the hull IDW "
+    "extrapolates and TIN has no values.",
+    EXTENT_BOUNDARY: "Interpolate over the whole boundary polygon. Beyond the points' hull IDW extrapolates "
+    "(with a warning) and TIN has no values, so TIN contours still stop at the hull.",
+    EXTENT_CUSTOM: "A rectangle you set in Advanced settings.",
+}
 
 
 def buffer_problem(distance):
@@ -106,53 +113,28 @@ SMOOTH_LABELS = {
     SMOOTH_MEDIUM: "Medium",
     SMOOTH_CUSTOM: "Custom",
 }
-#: (iterations, offset) for the presets of QGIS "Smooth" (Chaikin corner cutting).
-SMOOTH_PRESETS = {SMOOTH_LIGHT: (1, 0.25), SMOOTH_MEDIUM: (2, 0.25)}
 #: Kept below the algorithm's maximum (10) to avoid heavy distortion.
 SMOOTH_MAX_ITERATIONS = 5
 SMOOTH_MAX_OFFSET = 0.5
 
-
-#: Groundwater Mode smoothing, scale-aware:
+#: Scale-aware smoothing:
 #: ``(iterations, offset, simplify tolerance in cells, max segment length in cells)``.
 #:
 #: Contour lines from GDAL have a vertex in every grid cell, so Chaikin
-#: smoothing alone only rounds cell-sized stair steps. The groundwater
-#: pipeline therefore (1) simplifies with Douglas-Peucker at about one cell,
-#: which removes that vertex noise while staying within one cell of the line;
-#: (2) densifies so no segment is longer than a few cells, which bounds how far
-#: corner cutting can move a line (about half a segment at a sharp kink);
-#: (3) applies Chaikin corner cutting. Results are checked for invalid
-#: geometries and for crossings of different levels; if any are found the
-#: next milder step is used (see ``groundwater_smoothing_fallbacks``).
-GW_SMOOTH_PRESETS = {SMOOTH_LIGHT: (3, 0.25, 1.0, 6.0), SMOOTH_MEDIUM: (3, 0.25, 1.5, 16.0)}
-GW_CUSTOM_SIMPLIFY_CELLS = 1.0
-GW_CUSTOM_SEGMENT_CELLS = 6.0
-
-
-def groundwater_smoothing_parameters(mode, iterations=1, offset=0.25):
-    """Like ``smoothing_parameters`` but scale-aware: adds simplify and segment lengths (cells)."""
-    if mode in GW_SMOOTH_PRESETS:
-        return GW_SMOOTH_PRESETS[mode], None
-    params, problem = smoothing_parameters(mode, iterations, offset)
-    if params is None:
-        return None, problem
-    return (params[0], params[1], GW_CUSTOM_SIMPLIFY_CELLS, GW_CUSTOM_SEGMENT_CELLS), None
-
-
-def groundwater_smoothing_fallbacks(params):
-    """The chosen settings followed by progressively milder ones (never empty)."""
-    iterations, offset, simplify, segment = params
-    steps = [params, (iterations, offset, simplify, segment / 2), (1, offset, simplify / 2, segment / 4)]
-    unique = []
-    for step in steps:
-        if step not in unique:
-            unique.append(step)
-    return unique
+#: smoothing alone only rounds cell-sized stair steps. The pipeline therefore
+#: (1) simplifies with Douglas-Peucker at about one cell, which removes that
+#: vertex noise while staying within one cell of the line; (2) densifies so no
+#: segment is longer than a few cells, which bounds how far corner cutting can
+#: move a line; (3) applies Chaikin corner cutting. Results are checked for
+#: invalid geometries and for crossings of different levels; if any are found
+#: the next milder step is used (see ``smoothing_fallbacks``).
+SMOOTH_PRESETS = {SMOOTH_LIGHT: (3, 0.25, 1.0, 6.0), SMOOTH_MEDIUM: (3, 0.25, 1.5, 16.0)}
+SMOOTH_CUSTOM_SIMPLIFY_CELLS = 1.0
+SMOOTH_CUSTOM_SEGMENT_CELLS = 6.0
 
 
 def smoothing_parameters(mode, iterations=1, offset=0.25):
-    """Return ``((iterations, offset) or None, problem)`` for a smoothing mode."""
+    """Return ``(parameters or None, problem)`` for a smoothing mode."""
     if mode == SMOOTH_NONE:
         return None, None
     if mode in SMOOTH_PRESETS:
@@ -163,7 +145,18 @@ def smoothing_parameters(mode, iterations=1, offset=0.25):
         return None, f"Smoothing iterations must be a whole number from 1 to {SMOOTH_MAX_ITERATIONS}."
     if not (isinstance(offset, (int, float)) and 0 < offset <= SMOOTH_MAX_OFFSET):
         return None, f"Smoothing offset must be greater than 0 and at most {SMOOTH_MAX_OFFSET:g}."
-    return (iterations, float(offset)), None
+    return (iterations, float(offset), SMOOTH_CUSTOM_SIMPLIFY_CELLS, SMOOTH_CUSTOM_SEGMENT_CELLS), None
+
+
+def smoothing_fallbacks(params):
+    """The chosen settings followed by progressively milder ones (never empty)."""
+    iterations, offset, simplify, segment = params
+    steps = [params, (iterations, offset, simplify, segment / 2), (1, offset, simplify / 2, segment / 4)]
+    unique = []
+    for step in steps:
+        if step not in unique:
+            unique.append(step)
+    return unique
 
 
 # ------------------------------------------------------- major/labels/style
@@ -207,17 +200,128 @@ def suggested_label_precision(interval):
     return LABEL_PRECISION_MAX
 
 
+#: Line styles: QGIS simple-line pen styles.
+LINE_STYLE_LABELS = {"solid": "Solid", "dash": "Dashed", "dot": "Dotted", "dash dot": "Dash-dot"}
+LINE_WIDTH_MIN_MM, LINE_WIDTH_MAX_MM = 0.05, 5.0
+LABEL_SIZE_MIN, LABEL_SIZE_MAX = 4.0, 40.0
+
 STYLE_NEUTRAL = "neutral"
 STYLE_TOPOGRAPHIC = "topographic"
 STYLE_GROUNDWATER = "groundwater"
-#: Line colours and widths (millimetres) for the presets.
+STYLE_CUSTOM = "custom"
+
+
+@dataclass(frozen=True)
+class ContourStyle:
+    """Editable contour style (colors ``#rrggbb``, widths in millimetres, label size in points)."""
+
+    major_color: str = "#000000"
+    major_width: float = 0.6
+    major_line: str = "solid"
+    minor_color: str = "#595959"
+    minor_width: float = 0.25
+    minor_line: str = "solid"
+    label_color: str = "#000000"
+    label_size: float = 8.0
+    label_halo: bool = True
+    show_major: bool = True
+    show_minor: bool = True
+
+
+#: Presets fill the style controls; every value can then be changed.
 STYLE_PRESETS = {
-    STYLE_NEUTRAL: {"label": "Neutral", "color": "#000000"},
-    STYLE_TOPOGRAPHIC: {"label": "Topographic", "color": "#8c5a2b"},
-    STYLE_GROUNDWATER: {"label": "Groundwater", "color": "#1f5fbf"},
+    STYLE_NEUTRAL: {"label": "Neutral", "style": ContourStyle()},
+    STYLE_TOPOGRAPHIC: {"label": "Topographic", "style": ContourStyle(
+        major_color="#7a4a1f", minor_color="#b07a4a", label_color="#7a4a1f")},
+    STYLE_GROUNDWATER: {"label": "Groundwater", "style": ContourStyle(
+        major_color="#1f5fbf", minor_color="#1f5fbf", label_color="#1f5fbf")},
 }
-MINOR_LINE_WIDTH_MM = 0.25
-MAJOR_LINE_WIDTH_MM = 0.6
+STYLE_LABELS = {**{key: value["label"] for key, value in STYLE_PRESETS.items()}, STYLE_CUSTOM: "Custom"}
+
+
+def preset_style(preset):
+    return STYLE_PRESETS[preset]["style"]
+
+
+def matching_preset(style):
+    """The preset whose look equals ``style`` (visibility aside), or ``STYLE_CUSTOM``."""
+    plain = replace(style, show_major=True, show_minor=True)
+    for key, value in STYLE_PRESETS.items():
+        if value["style"] == plain:
+            return key
+    return STYLE_CUSTOM
+
+
+def is_color(text):
+    return isinstance(text, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", text) is not None
+
+
+def style_problem(style):
+    for name in ("major_color", "minor_color", "label_color"):
+        if not is_color(getattr(style, name)):
+            return f"Invalid color for {name.replace('_', ' ')}: {getattr(style, name)!r}."
+    for name in ("major_width", "minor_width"):
+        width = getattr(style, name)
+        if not (isinstance(width, (int, float)) and LINE_WIDTH_MIN_MM <= width <= LINE_WIDTH_MAX_MM):
+            return f"The {name.replace('_', ' line ')} must be {LINE_WIDTH_MIN_MM:g} to {LINE_WIDTH_MAX_MM:g} mm."
+    for name in ("major_line", "minor_line"):
+        if getattr(style, name) not in LINE_STYLE_LABELS:
+            return f"Unknown line style: {getattr(style, name)!r}."
+    size = style.label_size
+    if not (isinstance(size, (int, float)) and LABEL_SIZE_MIN <= size <= LABEL_SIZE_MAX):
+        return f"The label size must be {LABEL_SIZE_MIN:g} to {LABEL_SIZE_MAX:g} points."
+    return None
+
+
+def halo_color(color):
+    """White halo for dark text, dark halo for light text (perceived brightness)."""
+    red, green, blue = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#333333" if 0.299 * red + 0.587 * green + 0.114 * blue > 170 else "#ffffff"
+
+
+# ------------------------------------------------------ source-point labels
+
+SOURCE_LABEL_BLUE = "#1f5fbf"
+SOURCE_LABEL_BLACK = "#000000"
+SOURCE_LABEL_WHITE = "#ffffff"
+SOURCE_LABEL_COLORS = {SOURCE_LABEL_BLUE: "Blue", SOURCE_LABEL_BLACK: "Black", SOURCE_LABEL_WHITE: "White"}
+#: Default source-label color per preset.
+SOURCE_LABEL_DEFAULTS = {
+    STYLE_NEUTRAL: SOURCE_LABEL_BLACK,
+    STYLE_TOPOGRAPHIC: SOURCE_LABEL_BLACK,
+    STYLE_GROUNDWATER: SOURCE_LABEL_BLUE,
+}
+#: "Use the contour label decimals".
+SOURCE_DECIMALS_SAME = -1
+SOURCE_VALUES_NAME = "Contour Source Values"
+GW_SOURCE_VALUES_NAME = "GW Source Values"
+
+
+def source_decimals(requested, label_decimals):
+    return label_decimals if requested == SOURCE_DECIMALS_SAME else requested
+
+
+def source_label_expression(decimals, field="value"):
+    """QGIS label expression, e.g. ``[124.24]``: point decimal, no thousands separator."""
+    return f"'[' || format_number(\"{field}\", {int(decimals)}, 'en', true, false) || ']'"
+
+
+#: Attribute names that usually identify a well, borehole or survey point.
+IDENTIFIER_HINT = re.compile(
+    r"^(well|loc|location|site|station|bore|borehole|mw|point|pt|sample)?[ _-]?(id|name|no|num)$"
+    r"|^(well|station|borehole|bore|location|mw)$|well.?(id|name|no)",
+    re.IGNORECASE,
+)
+
+
+def identifier_field(names, display_field=""):
+    """Best identifier among field ``names``, or ``""``. Row numbers (fid) are never chosen."""
+    names = [n for n in names if n.lower() not in ("fid", "ogc_fid", "objectid")]
+    for name in names:
+        if IDENTIFIER_HINT.search(name):
+            return name
+    return display_field if display_field in names else ""
+
 
 # ------------------------------------------------------------------- output
 

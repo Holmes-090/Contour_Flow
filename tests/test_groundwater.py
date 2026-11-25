@@ -5,6 +5,7 @@ import math
 import unittest
 
 from contour_flow.core import groundwater as gw
+from contour_flow.core.messages import WARNING, severity_of
 
 
 class ParseNumberTests(unittest.TestCase):
@@ -49,7 +50,7 @@ ROWS_EXISTING = [
 
 class HeadRecordTests(unittest.TestCase):
     def test_existing_field_counts(self):
-        stats = gw.build_head_records(ROWS_EXISTING, gw.GW_EXISTING)
+        stats = gw.build_head_records(ROWS_EXISTING)
         self.assertEqual((stats.usable, stats.null, stats.non_numeric), (2, 2, 2))
         self.assertEqual(stats.text_examples, ["Dry", "N/A"])
         self.assertEqual(stats.records[1].head, 100.2)
@@ -58,16 +59,16 @@ class HeadRecordTests(unittest.TestCase):
     def test_calculated_head(self):
         rows = [(0, 0, 1, None, 105.0, 4.5, None), (1, 0, 2, None, "105.2", " 4.7", None),
                 (2, 0, 3, None, 105.0, None, None), (3, 0, 4, None, 105.0, "Dry", None)]
-        stats = gw.build_head_records(rows, gw.GW_CALCULATED)
+        stats = gw.build_head_records(rows, calculated=True)
         self.assertEqual([r.head for r in stats.records], [100.5, 100.5, None, None])
         self.assertEqual((stats.usable, stats.null, stats.non_numeric), (2, 1, 1))
         self.assertEqual(gw.head_from_mp_dtw(110.0, 2.25), 107.75)
 
     def test_warnings_text(self):
-        stats = gw.build_head_records(ROWS_EXISTING, gw.GW_EXISTING, skipped_geometries=1)
+        stats = gw.build_head_records(ROWS_EXISTING, skipped_geometries=1)
         warnings = gw.head_value_warnings(stats, "field 'WL'")
         self.assertEqual(len(warnings), 3)
-        self.assertIn("2 record(s) skipped: no reading", warnings[0])
+        self.assertIn("2 point(s) skipped: no usable value in field 'WL'", warnings[0])
         self.assertIn("'Dry', 'N/A'", warnings[1])
 
 
@@ -77,7 +78,7 @@ class QaTests(unittest.TestCase):
                    gw.HeadRecord(2, 2, 3, head=99.0)]
         warnings = gw.head_above_ground(records)
         self.assertEqual(len(warnings), 1)
-        self.assertTrue(warnings[0].startswith("IMPORTANT:"))
+        self.assertEqual(severity_of(warnings[0]), WARNING)  # amber: questionable, never blocking
         self.assertIn("feature 1", warnings[0])
         self.assertIn("artesian", warnings[0])
         self.assertEqual(gw.head_above_ground(records[1:]), [])
@@ -105,7 +106,7 @@ class QaTests(unittest.TestCase):
         flagged = gw.trend_outliers(self.plane_points(outlier=4))
         self.assertEqual([i for i, _r, _z in flagged], [4])
         self.assertGreater(flagged[0][1], 1.0)  # least-squares plane is pulled slightly towards the outlier
-        self.assertIn("IMPORTANT:", gw.outlier_warnings(self.plane_points(outlier=4))[0])
+        self.assertEqual(severity_of(gw.outlier_warnings(self.plane_points(outlier=4))[0]), WARNING)
 
     def test_small_local_feature_is_not_flagged(self):
         # a 0.15 m mound on a 3 m head range: statistically unusual but below 10 % of the range
@@ -196,33 +197,8 @@ class DensityAndWordingTests(unittest.TestCase):
             self.assertNotIn(word, text.replace("not a velocity", ""))
 
 
-class GroundwaterSmoothingTests(unittest.TestCase):
-    def test_presets_are_scale_aware(self):
-        from contour_flow.core import options as opt
-
-        self.assertEqual(opt.groundwater_smoothing_parameters(opt.SMOOTH_LIGHT), ((3, 0.25, 1.0, 6.0), None))
-        self.assertEqual(opt.groundwater_smoothing_parameters(opt.SMOOTH_MEDIUM), ((3, 0.25, 1.5, 16.0), None))
-        self.assertEqual(opt.groundwater_smoothing_parameters(opt.SMOOTH_NONE), (None, None))
-        self.assertEqual(opt.groundwater_smoothing_parameters(opt.SMOOTH_CUSTOM, 2, 0.3)[0], (2, 0.3, 1.0, 6.0))
-
-    def test_fallbacks_get_milder(self):
-        from contour_flow.core import options as opt
-
-        steps = opt.groundwater_smoothing_fallbacks((3, 0.25, 1.0, 6.0))
-        self.assertEqual(steps, [(3, 0.25, 1.0, 6.0), (3, 0.25, 1.0, 3.0), (1, 0.25, 0.5, 1.5)])
-        segments = [step[3] for step in steps]
-        self.assertEqual(segments, sorted(segments, reverse=True))
-        self.assertIsNotNone(opt.groundwater_smoothing_parameters(opt.SMOOTH_CUSTOM, 99, 0.3)[1])
-
-    def test_general_smoothing_unchanged(self):
-        from contour_flow.core import options as opt
-
-        self.assertEqual(opt.smoothing_parameters(opt.SMOOTH_LIGHT), ((1, 0.25), None))
-        self.assertEqual(opt.smoothing_parameters(opt.SMOOTH_MEDIUM), ((2, 0.25), None))
-
-
 class FieldChoiceTests(unittest.TestCase):
-    """groundwater_field_choices with a minimal fake layer (no QGIS)."""
+    """value_field_choices with a minimal fake layer (no QGIS)."""
 
     class Field:
         def __init__(self, name, numeric):
@@ -262,15 +238,15 @@ class FieldChoiceTests(unittest.TestCase):
             return iter(self._rows)
 
     def test_numeric_and_numeric_text_fields(self):
-        from contour_flow.core.input_validation import TEXT_FIELD_NOTE, groundwater_field_choices
+        from contour_flow.core.input_validation import TEXT_FIELD_NOTE, value_field_choices
 
         F = FieldChoiceTests
         fields = F.Fields([F.Field("well_id", False), F.Field("head", True), F.Field("WL", False)])
         rows = [F.Feature(v) for v in [("MW-1", 101.2, " 101.20"), ("MW-2", None, "Dry"),
                                        ("MW-3", 100.4, "100.4"), ("MW-4", 99.9, None)]]
-        choices = groundwater_field_choices(F.Layer(fields, rows))
+        choices = value_field_choices(F.Layer(fields, rows))
         self.assertEqual(choices, [("head", "head", False), ("WL", f"WL — {TEXT_FIELD_NOTE}", True)])
-        self.assertEqual(groundwater_field_choices(None), [])
+        self.assertEqual(value_field_choices(None), [])
 
 
 if __name__ == "__main__":

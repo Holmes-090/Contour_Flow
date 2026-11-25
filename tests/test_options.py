@@ -4,6 +4,7 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 
 from contour_flow.core import options as o
 from contour_flow.core.intervals import auto_major_every, is_major_level
@@ -54,9 +55,8 @@ class ExtentTests(unittest.TestCase):
     def test_unknown_mode(self):
         self.assertIsNotNone(o.extent_problem("world", False))
 
-    def test_polygon_modes(self):
-        self.assertNotIn(o.EXTENT_POINTS, o.POLYGON_EXTENT_MODES)
-        self.assertNotIn(o.EXTENT_CUSTOM, o.POLYGON_EXTENT_MODES)
+    def test_every_mode_has_a_label_and_tooltip(self):
+        self.assertEqual(set(o.EXTENT_LABELS), set(o.EXTENT_TOOLTIPS))
 
 
 class BoundaryTests(unittest.TestCase):
@@ -76,11 +76,15 @@ class SmoothingTests(unittest.TestCase):
         self.assertEqual(o.smoothing_parameters(o.SMOOTH_NONE), (None, None))
 
     def test_presets(self):
-        self.assertEqual(o.smoothing_parameters(o.SMOOTH_LIGHT), ((1, 0.25), None))
-        self.assertEqual(o.smoothing_parameters(o.SMOOTH_MEDIUM), ((2, 0.25), None))
+        self.assertEqual(o.smoothing_parameters(o.SMOOTH_LIGHT), ((3, 0.25, 1.0, 6.0), None))
+        self.assertEqual(o.smoothing_parameters(o.SMOOTH_MEDIUM), ((3, 0.25, 1.5, 16.0), None))
+
+    def test_fallbacks_get_milder(self):
+        steps = o.smoothing_fallbacks((3, 0.25, 1.0, 6.0))
+        self.assertEqual(steps, [(3, 0.25, 1.0, 6.0), (3, 0.25, 1.0, 3.0), (1, 0.25, 0.5, 1.5)])
 
     def test_custom_ok(self):
-        self.assertEqual(o.smoothing_parameters(o.SMOOTH_CUSTOM, 3, 0.4), ((3, 0.4), None))
+        self.assertEqual(o.smoothing_parameters(o.SMOOTH_CUSTOM, 3, 0.4), ((3, 0.4, 1.0, 6.0), None))
 
     def test_custom_invalid(self):
         for iterations, offset in [(0, 0.25), (6, 0.25), (2.5, 0.25), (2, 0), (2, 0.6)]:
@@ -138,8 +142,62 @@ class MajorAndLabelTests(unittest.TestCase):
         self.assertEqual(o.suggested_label_precision(0.1), 1)
 
     def test_style_presets(self):
-        self.assertEqual(o.STYLE_PRESETS[o.STYLE_GROUNDWATER]["color"], "#1f5fbf")
-        self.assertLess(o.MINOR_LINE_WIDTH_MM, o.MAJOR_LINE_WIDTH_MM)
+        for preset in o.STYLE_PRESETS:
+            style = o.preset_style(preset)
+            self.assertIsNone(o.style_problem(style), preset)
+            self.assertLess(style.minor_width, style.major_width, preset)
+            self.assertTrue(style.show_major and style.show_minor, preset)
+        groundwater = o.preset_style(o.STYLE_GROUNDWATER)
+        self.assertEqual({groundwater.major_color, groundwater.minor_color, groundwater.label_color}, {"#1f5fbf"})
+
+    def test_matching_preset(self):
+        for preset in o.STYLE_PRESETS:
+            self.assertEqual(o.matching_preset(o.preset_style(preset)), preset)
+        edited = replace(o.preset_style(o.STYLE_GROUNDWATER), major_width=0.9)
+        self.assertEqual(o.matching_preset(edited), o.STYLE_CUSTOM)
+        hidden = replace(o.preset_style(o.STYLE_GROUNDWATER), show_minor=False)
+        self.assertEqual(o.matching_preset(hidden), o.STYLE_GROUNDWATER)  # visibility is not part of the look
+
+    def test_style_problem(self):
+        style = o.ContourStyle()
+        for bad in (dict(major_color="red"), dict(minor_color="#12345"), dict(major_width=0), dict(minor_width=9),
+                    dict(major_line="wavy"), dict(label_size=1)):
+            self.assertIsNotNone(o.style_problem(replace(style, **bad)), bad)
+        for line in o.LINE_STYLE_LABELS:
+            self.assertIsNone(o.style_problem(replace(style, minor_line=line)))
+
+    def test_halo_contrasts_with_text(self):
+        self.assertEqual(o.halo_color("#ffffff"), "#333333")
+        self.assertEqual(o.halo_color("#ffff00"), "#333333")
+        for dark in ("#000000", "#1f5fbf", "#7a4a1f"):
+            self.assertEqual(o.halo_color(dark), "#ffffff")
+
+
+class SourceLabelTests(unittest.TestCase):
+    def test_bracket_expression_and_decimals(self):
+        self.assertEqual(o.source_label_expression(2),
+                         "'[' || format_number(\"value\", 2, 'en', true, false) || ']'")
+        self.assertIn(", 0,", o.source_label_expression(0))
+
+    def test_precision_follows_contour_labels(self):
+        self.assertEqual(o.source_decimals(o.SOURCE_DECIMALS_SAME, 2), 2)
+        self.assertEqual(o.source_decimals(0, 2), 0)
+        self.assertEqual(o.source_decimals(3, 2), 3)
+
+    def test_default_colors(self):
+        self.assertEqual(o.SOURCE_LABEL_DEFAULTS[o.STYLE_GROUNDWATER], o.SOURCE_LABEL_BLUE)
+        self.assertEqual(o.SOURCE_LABEL_DEFAULTS[o.STYLE_NEUTRAL], o.SOURCE_LABEL_BLACK)
+        self.assertEqual(o.SOURCE_LABEL_DEFAULTS[o.STYLE_TOPOGRAPHIC], o.SOURCE_LABEL_BLACK)
+        self.assertEqual(list(o.SOURCE_LABEL_COLORS.values()), ["Blue", "Black", "White"])
+        self.assertTrue(all(o.is_color(c) for c in o.SOURCE_LABEL_COLORS))
+
+    def test_identifier_field(self):
+        self.assertEqual(o.identifier_field(["fid", "well_id", "gw_elev"]), "well_id")
+        self.assertEqual(o.identifier_field(["gw_elev", "Name"]), "Name")
+        self.assertEqual(o.identifier_field(["fid", "elev", "LocationID"]), "LocationID")
+        self.assertEqual(o.identifier_field(["fid", "elev"], display_field="fid"), "")
+        self.assertEqual(o.identifier_field(["elev", "label"], display_field="label"), "label")
+        self.assertEqual(o.identifier_field(["width", "valid"]), "")  # "id" inside a word is not an identifier
 
 
 class NamingTests(unittest.TestCase):

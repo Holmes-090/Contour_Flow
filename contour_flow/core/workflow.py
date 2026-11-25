@@ -10,8 +10,11 @@ run uses the same plan, so the summary is what will happen.
 
     points: interpolate (TIN/IDW) over the extent ──┐
     raster: [crop to boundary bbox] ────────────────┴─> GDAL contour
-      -> editable copy with value / is_major -> [clip to polygon] -> [smooth]
-      -> style + labels + metadata -> [GeoPackage]
+      -> editable copy with value / is_major -> [smooth] -> [clip to polygon]
+      -> [flow arrows] -> [source-value labels] -> style + labels + metadata -> [GeoPackage]
+
+There is one workflow for every point data set. Groundwater features
+(calculated heads, QA, flow arrows) are independent options of it.
 
 Source layers are only read. Nothing is added to the project; the caller does
 that with the returned layers. On failure or cancellation, files and
@@ -40,40 +43,52 @@ from .extent import (
     fraction_outside,
     point_processing_area,
     points_hull,
+    polygon_part,
+    share_text,
     transform_rectangle,
 )
 from .grid import auto_cell_size, grid_problem
 from .input_validation import (
     DUPLICATE_LABELS,
     DUPLICATES_KEEP_FIRST,
+    DUPLICATES_MEAN,
     crs_warnings,
-    is_numeric_field,
     point_data_report,
     prepare_point_samples,
     raster_range_problem,
 )
 from . import groundwater as gw
 from .flow import FLOW_METHOD, build_flow_arrows
-from .interpolation import build_point_layer, read_point_rows, read_point_samples, run_interpolation
+from .interpolation import build_point_layer, read_point_rows, run_interpolation
 from .intervals import INTERVAL_AUTO, auto_major_every, level_count, resolve_interval
+from .messages import info
 from .options import (
     BOUNDARY_ALL,
     BOUNDARY_SELECTED,
+    EXTENT_BOUNDARY,
     EXTENT_BUFFERED_HULL,
     EXTENT_CUSTOM,
     EXTENT_LABELS,
     EXTENT_POINTS,
+    GW_SOURCE_VALUES_NAME,
     LABEL_LABELS,
     LABELS_MAJOR,
     LABELS_NONE,
+    LINE_STYLE_LABELS,
     MAJOR_EVERY_AUTO,
     METHOD_IDW,
     METHOD_LABELS,
+    METHOD_TIN_CLOUGH_TOCHER,
     METHOD_TIN_LINEAR,
     OUTPUT_GEOPACKAGE,
     OUTPUT_TEMPORARY,
     SMOOTH_LABELS,
     SMOOTH_NONE,
+    SOURCE_DECIMALS_SAME,
+    SOURCE_LABEL_BLACK,
+    SOURCE_LABEL_COLORS,
+    SOURCE_VALUES_NAME,
+    STYLE_LABELS,
     STYLE_NEUTRAL,
     STYLE_PRESETS,
     SURFACE_GEOTIFF,
@@ -82,20 +97,26 @@ from .options import (
     clean_layer_name,
     default_layer_name,
     extent_problem,
-    groundwater_smoothing_fallbacks,
-    groundwater_smoothing_parameters,
+    identifier_field,
     idw_power_problem,
+    is_color,
     label_precision_problem,
     major_every_problem,
+    matching_preset,
     output_path_problem,
+    preset_style,
+    smoothing_fallbacks,
     smoothing_parameters,
+    source_decimals,
+    style_problem,
     suggested_label_precision,
     unique_file_path,
     unique_name,
 )
 from .output import geopackage_layer_names, load_geopackage_layer, remove_written, write_geopackage_layer
 from .report import METADATA_PROPERTY, metadata_json, metadata_text
-from .smoothing import max_displacement, smooth_groundwater, smooth_lines
+from .smoothing import max_displacement, smooth_validated
+from .sources import apply_source_label_style, build_source_values_layer, mark_derived
 from .styling import apply_arrow_style, apply_style
 
 SOURCE_POINTS = "points"
@@ -113,7 +134,6 @@ OUTSIDE_HULL_WARNING_FRACTION = 0.001
 class ContourRequest:
     """Everything the user chose in the dialog, as plain values."""
 
-    mode: str = gw.MODE_GENERAL
     source_type: str = SOURCE_POINTS
     # Point input
     point_layer: object = None
@@ -145,16 +165,22 @@ class ContourRequest:
     label_mode: str = LABELS_MAJOR
     label_decimals: int = 2
     style_preset: str = STYLE_NEUTRAL
+    style: object = None  # options.ContourStyle; None = the preset as it is
+    # Source-point value labels (point input)
+    source_labels: bool = False
+    source_label_color: str = SOURCE_LABEL_BLACK
+    source_label_decimals: int = SOURCE_DECIMALS_SAME
     # Output
     output_mode: str = OUTPUT_TEMPORARY
     geopackage_path: str = ""
     output_name: str = ""
     surface_mode: str = SURFACE_NONE
     surface_path: str = ""
-    # Groundwater Mode (ignored in General mode)
-    gw_value_method: str = gw.GW_EXISTING  # head from value_field, or MP - DTW
+    # Groundwater options (point input), all independent
+    calculate_head: bool = False  # value = mp_field - dtw_field instead of value_field
     mp_field: str = ""
     dtw_field: str = ""
+    groundwater_qa: bool = False
     ground_field: str = ""  # optional, QA only
     flow_arrows: bool = False
     arrow_count: int = gw.ARROW_COUNT_DEFAULT
@@ -162,6 +188,11 @@ class ContourRequest:
     arrow_length: float = 0.0  # 0 = automatic
     arrow_support: str = gw.ARROWS_HULL
     arrow_buffer: float = 0.0
+
+    @property
+    def groundwater(self):
+        """True when any groundwater option is used (names and wording follow it)."""
+        return self.calculate_head or self.groundwater_qa or self.flow_arrows
 
 
 @dataclass
@@ -180,10 +211,14 @@ class ContourPlan:
     cell_size: float = None
     cell_size_auto: bool = False
     extent: object = None  # QgsRectangle, processing CRS
-    clip_polygon: object = None  # QgsGeometry or None
-    smoothing: tuple = None  # (iterations, offset[, simplify cells]) or None
+    clip_polygon: object = None  # QgsGeometry or None: where contours are kept
+    area: object = None  # QgsGeometry: the chosen area (extent and boundary), before TIN is limited to the hull
+    smoothing: tuple = None  # (iterations, offset, simplify cells, segment cells) or None
+    style: object = None  # resolved options.ContourStyle
     major_every: int = None  # resolved (automatic or chosen)
-    head_stats: object = None  # groundwater.HeadStats (Groundwater Mode)
+    value_stats: object = None  # groundwater.HeadStats of the point values
+    identifiers: dict = field(default_factory=dict)  # (x, y) -> source identifier text
+    outside_support: float = 0.0  # share of the contoured area outside the points' hull
     hull: object = None  # QgsGeometry of the usable points
     boundary: object = None  # boundary union in the processing CRS
     arrow_support: object = None  # QgsGeometry where flow arrows may be drawn
@@ -194,12 +229,10 @@ class ContourPlan:
 
     @property
     def groundwater(self):
-        return self.request.mode == gw.MODE_GROUNDWATER
+        return self.request.groundwater
 
     def summary_lines(self):
         """Concise preview lines for the dialog; only applicable fields."""
-        if self.groundwater:
-            return self._groundwater_summary()
         r = self.request
         points = r.source_type == SOURCE_POINTS
         lines = []
@@ -208,11 +241,13 @@ class ContourPlan:
             lines.append(f"Usable points: {usable}")
             if self.raw_count > usable:
                 lines.append(f"Skipped or merged: {self.raw_count - usable}")
+            if r.calculate_head:
+                lines.append(f"Groundwater elevation: {r.mp_field} \u2212 {r.dtw_field}")
         elif not points and r.raster_layer is not None:
             lines.append(f"Band: {r.raster_band}")
         if self.value_min is not None:
             decimals = 2 if self.value_max - self.value_min >= 1 else 4
-            lines.append(f"Range: {self.value_min:.{decimals}f} – {self.value_max:.{decimals}f}")
+            lines.append(f"Range: {self.value_min:.{decimals}f} \u2013 {self.value_max:.{decimals}f}")
         if points and self.cell_size is not None:
             method = METHOD_LABELS.get(r.method, r.method)
             if r.method == METHOD_IDW:
@@ -227,34 +262,17 @@ class ContourPlan:
         if self.interval is not None:
             lines.append(f"Contour interval: {self.interval:g}")
             lines.append(f"Estimated levels: {self.levels}")
-        return lines
-
-    def _groundwater_summary(self):
-        r = self.request
-        lines = []
-        if self.samples is not None:
-            usable = len(self.samples.points)
-            lines.append(f"Usable wells: {usable}")
-            if self.raw_count > usable:
-                lines.append(f"Skipped records: {self.raw_count - usable}")
-        if self.value_min is not None:
-            decimals = 2 if self.value_max - self.value_min >= 1 else 3
-            lines.append(f"Head range: {self.value_min:.{decimals}f} \u2013 {self.value_max:.{decimals}f}")
-        if self.cell_size is not None:
-            method = METHOD_LABELS.get(r.method, r.method)
-            if r.method == METHOD_IDW:
-                method += f" (power {r.idw_power:g})"
-            lines.append(f"Interpolation: {method}")
-        if self.interval is not None:
-            lines.append(f"Contour interval: {self.interval:g}")
-            lines.append(f"Estimated contours: {self.levels}")
-        lines.append(f"Smoothing: {SMOOTH_LABELS.get(r.smoothing_mode, r.smoothing_mode)}")
-        if r.flow_arrows:
-            lines.append(f"Flow arrows: on, {gw.ARROW_SUPPORT_LABELS.get(r.arrow_support, r.arrow_support).lower()}")
-        else:
-            lines.append("Flow arrows: off")
-        if r.boundary_layer is not None:
-            lines.append(f"Clipped to: {r.boundary_layer.name()}")
+        if self.smoothing:
+            lines.append(f"Smoothing: {SMOOTH_LABELS.get(r.smoothing_mode, r.smoothing_mode)}")
+        if self.style is not None:
+            hidden = [name for name, shown in (("major", self.style.show_major), ("minor", self.style.show_minor))
+                      if not shown]
+            if hidden:
+                lines.append(f"Hidden lines: {' and '.join(hidden)}")
+        if points and r.flow_arrows:
+            lines.append(f"Flow arrows: {gw.ARROW_SUPPORT_LABELS.get(r.arrow_support, r.arrow_support).lower()}")
+        if points and r.source_labels and self.samples is not None:
+            lines.append(f"Source-point labels: {len(self.samples.points)}")
         return lines
 
 
@@ -278,20 +296,34 @@ def _current_is_canceled(feedback):
 
 def _plan_options(plan):
     r = plan.request
+    plan.style = r.style
+    if plan.style is None and r.style_preset in STYLE_PRESETS:
+        plan.style = preset_style(r.style_preset)
     for problem in (
         major_every_problem(r.major_every),
         label_precision_problem(r.label_decimals),
-        None if r.style_preset in STYLE_PRESETS else f"Unknown style preset: {r.style_preset!r}.",
+        f"Unknown style preset: {r.style_preset!r}." if plan.style is None else style_problem(plan.style),
         None if r.label_mode in LABEL_LABELS else f"Unknown label mode: {r.label_mode!r}.",
     ):
         if problem:
             plan.errors.append(problem)
-    smoothing = groundwater_smoothing_parameters if plan.groundwater else smoothing_parameters
-    plan.smoothing, problem = smoothing(r.smoothing_mode, r.smooth_iterations, r.smooth_offset)
+    if plan.style is not None and not (plan.style.show_major or plan.style.show_minor):
+        plan.warnings.append("Both major and minor contour lines are hidden. They can be shown again in the layer "
+                             "tree or the layer's symbology.")
+    plan.smoothing, problem = smoothing_parameters(r.smoothing_mode, r.smooth_iterations, r.smooth_offset)
     if problem:
         plan.errors.append(problem)
-    if plan.groundwater:
-        _plan_groundwater_options(plan)
+    if r.source_labels:
+        if not is_color(r.source_label_color):
+            plan.errors.append(f"Invalid source-label color: {r.source_label_color!r}.")
+        if r.source_label_decimals != SOURCE_DECIMALS_SAME:
+            problem = label_precision_problem(r.source_label_decimals)
+            if problem:
+                plan.errors.append(problem)
+    if r.source_type != SOURCE_POINTS and (r.groundwater or r.source_labels):
+        plan.errors.append("Groundwater options and source-point labels need a point layer.")
+    if r.flow_arrows:
+        _plan_arrow_options(plan)
     if r.output_mode == OUTPUT_GEOPACKAGE:
         problem = output_path_problem(r.geopackage_path, ".gpkg", "GeoPackage")
         if problem:
@@ -315,72 +347,83 @@ def _plan_options(plan):
                 plan.errors.append(problem)
 
 
-def _plan_groundwater_options(plan):
+def _plan_arrow_options(plan):
     r = plan.request
-    if r.source_type != SOURCE_POINTS:
-        plan.errors.append("Groundwater Mode works on point layers (monitoring wells).")
-    if r.gw_value_method not in (gw.GW_EXISTING, gw.GW_CALCULATED):
-        plan.errors.append(f"Unknown groundwater value method: {r.gw_value_method!r}.")
-    if r.flow_arrows:
-        if not (isinstance(r.arrow_count, int) and 1 <= r.arrow_count <= 500):
-            plan.errors.append("The approximate arrow count must be a whole number from 1 to 500.")
-        if r.arrow_scaling not in (gw.ARROWS_UNIFORM, gw.ARROWS_SCALED):
-            plan.errors.append(f"Unknown arrow scaling: {r.arrow_scaling!r}.")
-        if r.arrow_support not in gw.ARROW_SUPPORT_LABELS:
-            plan.errors.append(f"Unknown arrow area: {r.arrow_support!r}.")
-        elif r.arrow_support == gw.ARROWS_BOUNDARY and r.boundary_layer is None:
-            plan.errors.append("Flow arrows 'within the boundary polygon' need a boundary layer.")
-        elif r.arrow_support == gw.ARROWS_BUFFERED_HULL and not r.arrow_buffer > 0:
-            plan.errors.append("The arrow hull buffer must be greater than 0.")
-        if r.arrow_length < 0:
-            plan.errors.append("The arrow length must be 0 (automatic) or positive.")
+    if not (isinstance(r.arrow_count, int) and 1 <= r.arrow_count <= 500):
+        plan.errors.append("The approximate arrow count must be a whole number from 1 to 500.")
+    if r.arrow_scaling not in (gw.ARROWS_UNIFORM, gw.ARROWS_SCALED):
+        plan.errors.append(f"Unknown arrow scaling: {r.arrow_scaling!r}.")
+    if r.arrow_support not in gw.ARROW_SUPPORT_LABELS:
+        plan.errors.append(f"Unknown arrow area: {r.arrow_support!r}.")
+    elif r.arrow_support == gw.ARROWS_BOUNDARY and r.boundary_layer is None:
+        plan.errors.append("Flow arrows 'within the boundary polygon' need a boundary layer.")
+    elif r.arrow_support == gw.ARROWS_BUFFERED_HULL and not r.arrow_buffer > 0:
+        plan.errors.append("The arrow hull buffer must be greater than 0.")
+    if r.arrow_length < 0:
+        plan.errors.append("The arrow length must be 0 (automatic) or positive.")
 
 
-def _groundwater_field_problem(layer, r):
+def _value_field_problem(layer, r):
     names = set(layer.fields().names())
-    if r.gw_value_method == gw.GW_CALCULATED:
+    if r.calculate_head:
         if not r.mp_field or not r.dtw_field:
             return "Choose both the measuring-point elevation field and the depth-to-water field."
         if r.mp_field == r.dtw_field:
             return "The measuring-point elevation and depth-to-water fields must be different."
-        missing = [f for f in (r.mp_field, r.dtw_field) if f not in names]
+        needed = [r.mp_field, r.dtw_field]
     else:
         if not r.value_field:
-            return "Choose a groundwater elevation field."
-        missing = [r.value_field] if r.value_field not in names else []
-    if r.ground_field and r.ground_field not in names:
-        missing.append(r.ground_field)
+            return "Choose a value / elevation field."
+        needed = [r.value_field]
+    if r.groundwater_qa and r.ground_field:
+        needed.append(r.ground_field)
+    missing = [name for name in needed if name not in names]
     if missing:
         return f"Field(s) not found in the point layer: {', '.join(missing)}."
     return None
 
 
-def _groundwater_samples(plan, layer, feedback):
-    """Read heads (existing or MP - DTW), run groundwater QA. Returns errors."""
+def _read_values(plan, layer, feedback):
+    """Read the point values (existing field or MP - DTW) and check them. Returns errors."""
     r = plan.request
-    calculated = r.gw_value_method == gw.GW_CALCULATED
-    names = ["" if calculated else r.value_field, r.mp_field if calculated else "",
-             r.dtw_field if calculated else "", r.ground_field]
+    id_field = identifier_field(layer.fields().names(), layer.displayField()) if r.source_labels else ""
+    names = ["" if r.calculate_head else r.value_field, r.mp_field if r.calculate_head else "",
+             r.dtw_field if r.calculate_head else "", r.ground_field if r.groundwater_qa else "", id_field]
     rows, skipped = read_point_rows(layer, names, r.selected_only, feedback)
     stats = gw.build_head_records(
-        [(x, y, fid, *values) for x, y, fid, values in rows], r.gw_value_method, skipped
+        [(x, y, fid, *values[:4]) for x, y, fid, values in rows], r.calculate_head, skipped
     )
-    plan.head_stats = stats
+    plan.value_stats = stats
     plan.raw_count = len(rows) + skipped
-    describe = f"'{r.mp_field}' or '{r.dtw_field}'" if calculated else f"field '{r.value_field}'"
-    raw = [(record.x, record.y, record.head) for record in stats.records if record.head is not None]
-    plan.samples = prepare_point_samples(raw, 0, r.duplicate_mode)
-    errors, warnings = point_data_report(plan.samples, describe, groundwater=True)
+    describe = f"'{r.mp_field}' or '{r.dtw_field}'" if r.calculate_head else f"field '{r.value_field}'"
+    used = [(record, row) for record, row in zip(stats.records, rows) if record.head is not None]
+    plan.samples = prepare_point_samples([(rec.x, rec.y, rec.head) for rec, _row in used], 0, r.duplicate_mode)
+    if r.source_labels:
+        plan.identifiers = _identifiers(used, r.duplicate_mode)
+    errors, warnings = point_data_report(plan.samples, describe, groundwater=r.groundwater_qa)
     if stats.usable == 0:
-        errors = [f"No valid groundwater elevations: {describe} has no numeric values for the chosen features."]
+        errors = [f"No usable values: {describe} has no numbers for the chosen features."]
     plan.warnings.extend(gw.head_value_warnings(stats, describe))
     plan.warnings.extend(warnings)
-    plan.warnings.extend(gw.head_above_ground(stats.records))
-    if calculated:
-        plan.warnings.extend(gw.negative_depth_to_water(stats.records))
-    if not errors:
-        plan.warnings.extend(gw.outlier_warnings(plan.samples.points))
+    if r.groundwater_qa:
+        plan.warnings.extend(gw.head_above_ground(stats.records))
+        if r.calculate_head:
+            plan.warnings.extend(gw.negative_depth_to_water(stats.records))
+        if not errors:
+            plan.warnings.extend(gw.outlier_warnings(plan.samples.points))
     return errors
+
+
+def _identifiers(used, duplicate_mode):
+    """``(x, y) -> identifier`` for the points that were used (all of them where values were averaged)."""
+    texts = {}
+    for record, (_x, _y, fid, values) in used:
+        raw = values[4]
+        text = "" if raw is None or (hasattr(raw, "isNull") and raw.isNull()) else str(raw).strip()
+        texts.setdefault((record.x, record.y), []).append(text or f"feature {fid}")
+    if duplicate_mode == DUPLICATES_MEAN:
+        return {key: ", ".join(dict.fromkeys(names)) for key, names in texts.items()}
+    return {key: names[0] for key, names in texts.items()}
 
 
 def _plan_arrow_support(plan, boundary):
@@ -393,28 +436,28 @@ def _plan_arrow_support(plan, boundary):
     elif r.arrow_support == gw.ARROWS_BOUNDARY:
         support = QgsGeometry(boundary)
     else:
-        support = QgsGeometry(plan.clip_polygon) if plan.clip_polygon is not None else QgsGeometry.fromRect(plan.extent)
+        support = QgsGeometry(plan.area)
     if boundary is not None and r.arrow_support != gw.ARROWS_BOUNDARY:
         support = support.intersection(boundary)
-    if plan.clip_polygon is not None:
-        support = support.intersection(plan.clip_polygon)
+    support = polygon_part(support.intersection(plan.area))
     if support.isEmpty() or support.area() <= 0:
         plan.errors.append("The flow-arrow area does not overlap the contoured area.")
         return
     plan.arrow_support = support
     outside = fraction_outside(plan.extent, support, plan.hull)
     if outside > OUTSIDE_HULL_WARNING_FRACTION:
-        share = f"{outside:.0%}" if outside >= 0.01 else "<1%"
+        share = share_text(outside)
         if r.method == METHOD_IDW:
             plan.warnings.append(
-                f"IMPORTANT: {share} of the flow-arrow area lies outside the monitoring-well network (convex hull). "
+                f"{share} of the flow-arrow area lies outside the monitoring-well network (convex hull). "
                 "IDW extrapolates heads there, so arrows in that area are not supported by measurements."
             )
         else:
-            plan.warnings.append(
-                f"IMPORTANT: {share} of the flow-arrow area lies outside the monitoring-well network (convex hull). "
+            plan.warnings.append(info(
+                f"{share} of the flow-arrow area lies outside the monitoring-well network (convex hull). "
                 "TIN gives no heads there, so no arrows are drawn outside the network."
-            )
+            ))
+            plan.arrow_support = polygon_part(support.intersection(plan.hull))
 
 
 def _boundary(plan, project):
@@ -452,13 +495,9 @@ def _plan_points(plan, project, feedback):
     if layer is None or not layer.isValid():
         plan.errors.append("The point layer is not available.")
         return
-    if plan.groundwater:
-        problem = _groundwater_field_problem(layer, r)
-        if problem:
-            plan.errors.append(problem)
-            return
-    elif not is_numeric_field(layer, r.value_field):
-        plan.errors.append(f"Field '{r.value_field}' is not a numeric field of the point layer.")
+    problem = _value_field_problem(layer, r)
+    if problem:
+        plan.errors.append(problem)
         return
     if r.method not in METHOD_LABELS:
         plan.errors.append(f"Unknown interpolation method: {r.method!r}.")
@@ -472,18 +511,9 @@ def _plan_points(plan, project, feedback):
         return
 
     plan.crs = layer.crs()
-    if plan.groundwater:
-        plan.base_name = "GW"
-        errors = _groundwater_samples(plan, layer, feedback)
-        plan.errors.extend(errors)
-    else:
-        plan.base_name = r.value_field
-        raw, skipped = read_point_samples(layer, r.value_field, r.selected_only, feedback)
-        plan.raw_count = len(raw) + skipped
-        plan.samples = prepare_point_samples(raw, skipped, r.duplicate_mode)
-        errors, warnings = point_data_report(plan.samples, r.value_field)
-        plan.errors.extend(errors)
-        plan.warnings.extend(warnings)
+    plan.base_name = "GW" if plan.groundwater else r.value_field
+    errors = _read_values(plan, layer, feedback)
+    plan.errors.extend(errors)
     plan.warnings.extend(
         crs_warnings(plan.crs.isValid(), plan.crs.isGeographic(), plan.crs.userFriendlyIdentifier())
     )
@@ -509,19 +539,9 @@ def _plan_points(plan, project, feedback):
             f"The hull buffer of {r.buffer_distance:g} is in degrees, because the point layer's CRS is geographic."
         )
 
-    outside = fraction_outside(plan.extent, plan.clip_polygon, hull)
-    if outside > OUTSIDE_HULL_WARNING_FRACTION:
-        share = f"{outside:.0%}" if outside >= 0.01 else "<1%"
-        if r.method == METHOD_IDW:
-            plan.warnings.append(
-                f"IMPORTANT: {share} of the processing area lies outside the convex hull of the "
-                "points. IDW extrapolates values there; treat those contours with caution."
-            )
-        else:
-            plan.warnings.append(
-                f"{share} of the processing area lies outside the convex hull of the points. "
-                "TIN gives no values there, so contours stop at the hull."
-            )
+    _plan_data_support(plan)
+    if plan.errors:
+        return
 
     plan.cell_size_auto = not r.cell_size > 0
     plan.cell_size = (
@@ -537,8 +557,56 @@ def _plan_points(plan, project, feedback):
         plan.errors.append(problem)
         return
     _set_interval(plan)
-    if plan.groundwater and r.flow_arrows:
+    if r.flow_arrows:
         _plan_arrow_support(plan, boundary)
+
+
+def _plan_data_support(plan):
+    """Say where the contoured area is not supported by the points, and why contours may stop early.
+
+    Three different areas matter: the *clip* area (boundary), the
+    *interpolation extent*, and the *data-support area* (the points' hull).
+    """
+    r = plan.request
+    plan.outside_support = fraction_outside(plan.extent, plan.clip_polygon, plan.hull)
+    idw = r.method == METHOD_IDW
+    if idw and plan.outside_support > OUTSIDE_HULL_WARNING_FRACTION:
+        plan.warnings.append(
+            f"{share_text(plan.outside_support)} of the contoured area lies outside the convex hull of the points. "
+            "IDW extrapolates values there; treat those contours with caution."
+        )
+    if plan.boundary is not None:
+        reach = plan.clip_polygon if idw else plan.clip_polygon.intersection(plan.hull)
+        short = max(0.0, plan.boundary.difference(reach).area() / plan.boundary.area())
+        if short > OUTSIDE_HULL_WARNING_FRACTION:
+            text = f"Contours stop before the boundary in places: {share_text(short)} of it lies "
+            if not idw:
+                text += "outside the interpolation extent or " if r.extent_mode == EXTENT_CUSTOM else ""
+                text += (
+                    "outside the convex hull of the points, where TIN gives no values. To extend contours to the "
+                    f"boundary, use IDW with interpolation extent '{EXTENT_LABELS[EXTENT_BOUNDARY]}'; "
+                    "those values are extrapolated."
+                )
+            else:
+                text += (
+                    f"outside the interpolation extent. Choose '{EXTENT_LABELS[EXTENT_BOUNDARY]}' to extend it; "
+                    "values beyond the points are extrapolated."
+                )
+            plan.warnings.append(info(text))
+    elif not idw and plan.outside_support > OUTSIDE_HULL_WARNING_FRACTION:
+        plan.warnings.append(info(
+            f"{share_text(plan.outside_support)} of the interpolation extent lies outside the convex hull of the "
+            "points. TIN gives no values there, so contours stop at the hull."
+        ))
+    plan.area = plan.clip_polygon if plan.clip_polygon is not None else QgsGeometry.fromRect(plan.extent)
+    if not idw:
+        # TIN is only defined inside the hull. GDAL draws contours up to half a
+        # cell further, and QGIS's Clough-Tocher writes zeros outside the hull.
+        plan.outside_support = 0.0
+        plan.clip_polygon = polygon_part(plan.area.intersection(plan.hull))
+        if plan.clip_polygon.isEmpty() or plan.clip_polygon.area() <= 0:
+            plan.errors.append("The area to contour lies outside the convex hull of the points, where TIN has no "
+                               "values. Use IDW (its values there are extrapolated) or change the area.")
 
 
 def _plan_raster(plan, project):
@@ -607,10 +675,7 @@ def metadata_items(plan, output_description):
     ]
     if points:
         items += [("Source layer", r.point_layer.name())]
-        if plan.groundwater:
-            items += _groundwater_metadata(plan)
-        else:
-            items.append(("Source field", r.value_field))
+        items += _value_metadata(plan)
         items += [
             ("Feature mode", "Selected features only" if r.selected_only else "All features"),
             ("Duplicate locations", DUPLICATE_LABELS[r.duplicate_mode]),
@@ -624,6 +689,9 @@ def metadata_items(plan, output_description):
             ("Cell size", plan.cell_size),
             ("Cell size mode", "automatic" if plan.cell_size_auto else "manual"),
             ("Extent mode", EXTENT_LABELS[r.extent_mode]),
+            ("Data-support area", "convex hull of the points; "
+             + (share_text(plan.outside_support) if plan.outside_support > 0 else "0%")
+             + " of the contoured area is outside it"),
         ]
         if r.extent_mode == EXTENT_BUFFERED_HULL:
             items.append(("Hull buffer distance", r.buffer_distance))
@@ -660,28 +728,55 @@ def metadata_items(plan, output_description):
             LABEL_LABELS[r.label_mode]
             + (f", {r.label_decimals} decimals" if r.label_mode != LABELS_NONE else ""),
         ),
-        ("Style preset", STYLE_PRESETS[r.style_preset]["label"]),
-        ("Output", output_description),
+        ("Style preset", STYLE_LABELS[matching_preset(plan.style)]),
+        ("Major contour lines", _line_text(plan.style, "major")),
+        ("Minor contour lines", _line_text(plan.style, "minor")),
+        ("Label style", f"{plan.style.label_color}, {plan.style.label_size:g} pt"
+         + (", halo" if plan.style.label_halo else "")),
     ]
+    if points:
+        items += _source_label_metadata(plan)
+    items.append(("Output", output_description))
     return items
 
 
-def _groundwater_metadata(plan):
+def _line_text(style, kind):
+    return (f"{getattr(style, kind + '_color')}, {getattr(style, kind + '_width'):g} mm, "
+            f"{LINE_STYLE_LABELS[getattr(style, kind + '_line')].lower()}"
+            + ("" if getattr(style, "show_" + kind) else ", hidden by the renderer"))
+
+
+def _source_label_metadata(plan):
     r = plan.request
-    if r.gw_value_method == gw.GW_CALCULATED:
-        source = f"Calculated: '{r.mp_field}' (measuring-point elevation) - '{r.dtw_field}' (depth to water)"
-    else:
-        source = f"Existing field '{r.value_field}'"
-    stats = plan.head_stats
-    return [
-        ("Mode", "Groundwater"),
-        ("Groundwater elevation", source),
-        ("Ground elevation field (QA only)", r.ground_field or None),
-        ("Valid groundwater elevations", stats.usable if stats else None),
-        ("Records without a usable head",
-         (stats.null + stats.non_numeric + stats.skipped_geometries) if stats else None),
-        ("Interpretation note", gw.DISCLAIMER),
+    items = [("Source-point value labels", r.source_labels)]
+    if r.source_labels:
+        items += [
+            ("Source-label decimals", source_decimals(r.source_label_decimals, r.label_decimals)),
+            ("Source-label color", SOURCE_LABEL_COLORS.get(r.source_label_color.lower(), r.source_label_color)),
+            ("Source-label values", "calculated groundwater elevation" if r.calculate_head
+             else f"existing field '{r.value_field}'"),
+        ]
+    return items
+
+
+def _value_metadata(plan):
+    r = plan.request
+    stats = plan.value_stats
+    items = [("Source field", None if r.calculate_head else r.value_field)]
+    if r.calculate_head:
+        items = [("Calculated groundwater elevation",
+                  f"'{r.mp_field}' (measuring-point elevation) - '{r.dtw_field}' (depth to water)")]
+    items += [
+        ("Usable values", stats.usable),
+        ("Records without a usable value", stats.null + stats.non_numeric + stats.skipped_geometries),
     ]
+    if r.groundwater:
+        items += [
+            ("Groundwater QA checks", r.groundwater_qa),
+            ("Ground elevation field (QA only)", (r.ground_field or None) if r.groundwater_qa else None),
+            ("Interpretation note", gw.DISCLAIMER),
+        ]
+    return items
 
 
 def _arrow_metadata(plan, info):
@@ -728,6 +823,7 @@ class ContourResult:
     summary: list = field(default_factory=list)
     metadata: list = field(default_factory=list)
     arrow_layer: object = None
+    source_values_layer: object = None
 
 
 def _load_written_layer(memory_layer, path, name, warnings):
@@ -770,11 +866,11 @@ def _steps(plan):
         steps.append(("crop", "Cropping raster to the boundary"))
     steps.append(("contour", "Extracting contours (GDAL)"))
     steps.append(("prepare", "Classifying major/minor contours"))
-    if plan.clip_polygon is not None:
-        steps.append(("clip", "Clipping contours"))
     if plan.smoothing:
         steps.append(("smooth", "Smoothing contours"))
-    if plan.groundwater and r.flow_arrows:
+    if plan.clip_polygon is not None:
+        steps.append(("clip", "Clipping contours"))
+    if r.flow_arrows:
         steps.append(("arrows", "Deriving flow arrows"))
     if r.source_type == SOURCE_POINTS and r.surface_mode != SURFACE_NONE:
         steps.append(("surface", "Preparing surface output"))
@@ -805,6 +901,11 @@ def run_contour_workflow(request, project=None, feedback=None, on_stage=None):
     except Exception:
         remove_written(written)
         raise
+
+
+def _surface_nodata(surface):
+    provider = surface.dataProvider()
+    return provider.sourceNoDataValue(1) if provider.sourceHasNoDataValue(1) else -9999.0
 
 
 def _execute(plan, project, feedback, on_stage, written):
@@ -840,6 +941,15 @@ def _execute(plan, project, feedback, on_stage, written):
         surface = QgsRasterLayer(surface_path, "surface")
         if not surface.isValid():
             raise ContourError(f"Could not read the interpolated surface ({surface_path}).")
+        if r.method == METHOD_TIN_CLOUGH_TOCHER:
+            # QGIS writes 0 instead of NoData outside the hull, which would give false contours along it.
+            surface_path = mask_surface(
+                surface_path, plan.hull, plan.crs, _surface_nodata(surface), "TEMPORARY_OUTPUT", context, child,
+                crop=False,
+            )
+            surface = QgsRasterLayer(surface_path, "surface")
+            if not surface.isValid():
+                raise ContourError(f"Could not read the masked surface ({surface_path}).")
         vmin, vmax, cells = raster_value_range(surface, 1)
         if raster_range_problem(vmin, vmax, cells):
             raise ContourError(
@@ -857,28 +967,30 @@ def _execute(plan, project, feedback, on_stage, written):
             crop = plan.extent.buffered(pad).intersect(layer.extent())
             contour_input = crop_raster(layer, crop, context, child)
 
-    # 2. Contours, editable copy, clip, smooth
+    # 2. Contours, editable copy, smooth, clip
     stage("contour")
     contour_path = run_contour(contour_input, band, plan.interval, context, child)
     stage("prepare")
     lines = editable_copy(contour_path, "contours", plan.crs, plan.interval, plan.major_every)
-    if plan.clip_polygon is not None:
-        stage("clip")
-        lines = clip_lines(lines, plan.clip_polygon, plan.crs, context, child)
     unsmoothed = lines
     smoothing_items = []
     smoothed = bool(plan.smoothing)
     if plan.smoothing:
         stage("smooth")
-        if plan.groundwater:
-            lines, applied, rejected = smooth_groundwater(
-                lines, plan.cell_size, groundwater_smoothing_fallbacks(plan.smoothing), context, child
-            )
-            smoothed = applied is not None
-            smoothing_items, notes = _groundwater_smoothing_report(plan, applied, rejected, lines, unsmoothed)
-            warnings.extend(notes)
-        else:
-            lines = smooth_lines(lines, plan.smoothing[0], plan.smoothing[1], context, child)
+        cell = plan.cell_size or max(r.raster_layer.rasterUnitsPerPixelX(), r.raster_layer.rasterUnitsPerPixelY())
+        lines, applied, rejected, checked = smooth_validated(
+            lines, cell, smoothing_fallbacks(plan.smoothing), context, child
+        )
+        smoothed = applied is not None
+        smoothing_items, notes = _smoothing_report(cell, applied, rejected, checked, lines, unsmoothed)
+        warnings.extend(notes)
+    # Clipping comes last, so the edge is exact whatever smoothing did.
+    if plan.clip_polygon is not None:
+        stage("clip")
+        clipped = clip_lines(lines, plan.clip_polygon, plan.crs, context, child)
+        unsmoothed = (clip_lines(unsmoothed, plan.clip_polygon, plan.crs, context, child)
+                      if smoothed and r.keep_unsmoothed else clipped)
+        lines = clipped
 
     requested = clean_layer_name(r.output_name)
     if plan.groundwater:
@@ -893,7 +1005,7 @@ def _execute(plan, project, feedback, on_stage, written):
 
     # Groundwater flow arrows from the interpolated head surface
     arrow_info = None
-    if plan.groundwater and r.flow_arrows:
+    if r.flow_arrows:
         stage("arrows")
         arrows, arrow_info = build_flow_arrows(
             surface, plan.arrow_support, plan.crs, plan.cell_size, r.arrow_count, r.arrow_scaling,
@@ -903,6 +1015,12 @@ def _execute(plan, project, feedback, on_stage, written):
             warnings.append("No flow arrows could be drawn in the chosen area (surface too small or flat).")
         else:
             outputs.append((arrows, "GW Flow Direction", "arrows"))
+
+    # Bracketed labels of the values used: a separate layer, so the source layer is untouched
+    if r.source_labels:
+        name = GW_SOURCE_VALUES_NAME if plan.groundwater else SOURCE_VALUES_NAME
+        outputs.append((build_source_values_layer(plan.samples.points, plan.identifiers, plan.crs, name),
+                        name, "source_values"))
 
     # 3. Optional surface output. The file is only *opened* as a layer at the
     #    very end: on Windows an open GDAL handle locks the file, and a locked
@@ -914,11 +1032,11 @@ def _execute(plan, project, feedback, on_stage, written):
         if r.surface_mode == SURFACE_GEOTIFF:
             target = unique_file_path(r.surface_path)
             if target != r.surface_path:
-                warnings.append(f"{r.surface_path} already exists; the surface was saved as {target}.")
+                warnings.append(info(f"{r.surface_path} already exists; the surface was saved as {target}."))
         if plan.clip_polygon is not None:
-            provider = surface.dataProvider()
-            nodata = provider.sourceNoDataValue(1) if provider.sourceHasNoDataValue(1) else -9999.0
-            surface_out = mask_surface(surface_path, plan.clip_polygon, plan.crs, nodata, target, context, child)
+            surface_out = mask_surface(
+                surface_path, plan.clip_polygon, plan.crs, _surface_nodata(surface), target, context, child
+            )
         elif target == "TEMPORARY_OUTPUT":
             surface_out = surface_path
         else:
@@ -940,10 +1058,14 @@ def _execute(plan, project, feedback, on_stage, written):
     for index, (layer, name, kind) in enumerate(outputs):
         layer.setName(name)
         if kind == "arrows":
-            apply_arrow_style(layer, STYLE_PRESETS[r.style_preset]["color"])
+            apply_arrow_style(layer, plan.style.major_color)
+            _apply_metadata(layer, items, warnings)
+        elif kind == "source_values":
+            apply_source_label_style(layer, r.source_label_color,
+                                     source_decimals(r.source_label_decimals, r.label_decimals), plan.style.label_size)
             _apply_metadata(layer, items, warnings)
         else:
-            apply_style(layer, r.style_preset, r.label_mode, r.label_decimals)
+            apply_style(layer, plan.style, r.label_mode, r.label_decimals)
             _apply_metadata(layer, items + [("Smoothed geometry", smoothed and index == 0)], warnings)
 
     # 5. GeoPackage: write every layer first, then load them. No file handle
@@ -959,7 +1081,9 @@ def _execute(plan, project, feedback, on_stage, written):
         for layer, name, _kind in outputs:
             safe = unique_name(name, existing)
             if safe != name:
-                warnings.append(f"A layer named '{name}' already exists in {os.path.basename(path)}; saved as '{safe}'.")
+                warnings.append(info(
+                    f"A layer named '{name}' already exists in {os.path.basename(path)}; saved as '{safe}'."
+                ))
             write_geopackage_layer(layer, path, safe, project.transformContext())
             if not new_file:
                 written.append(("gpkg_layer", path, safe))
@@ -970,11 +1094,14 @@ def _execute(plan, project, feedback, on_stage, written):
             final_layers.append(_load_written_layer(memory_layer, path, safe, warnings))
     else:
         final_layers = [layer for layer, _name, _kind in outputs]
-    arrow_layer = None
+    arrow_layer = source_values_layer = None
     for (_layer, _name, kind), final in zip(outputs, final_layers):
         if kind == "arrows":
             arrow_layer = final
-    final_layers = [final for (_l, _n, kind), final in zip(outputs, final_layers) if kind != "arrows"]
+        elif kind == "source_values":
+            source_values_layer = final
+            mark_derived(final)
+    final_layers = [final for (_l, _n, kind), final in zip(outputs, final_layers) if kind == "contours"]
 
     # 6. Nothing below may raise: outputs are complete and must not be rolled back.
     surface_layer = None
@@ -998,21 +1125,21 @@ def _execute(plan, project, feedback, on_stage, written):
     if arrow_info is not None:
         summary += _arrow_summary(plan, arrow_info)
     return ContourResult(
-        contour_layer, final_layers[1:], surface_layer, plan.interval, warnings, summary, items, arrow_layer
+        contour_layer, final_layers[1:], surface_layer, plan.interval, warnings, summary, items, arrow_layer,
+        source_values_layer,
     )
 
 
-def _groundwater_smoothing_report(plan, applied, rejected, smoothed, original):
-    """Metadata items and warnings for Groundwater smoothing."""
-    cell = plan.cell_size
+def _smoothing_report(cell, applied, rejected, checked, smoothed, original):
+    """Metadata items and warnings for smoothing."""
     notes = []
     if applied is None:
-        notes.append("IMPORTANT: smoothing was skipped because every setting tried made contours cross or "
+        notes.append("Smoothing was skipped because every setting tried made contours cross or "
                      "become invalid; the contours are unsmoothed.")
         return [("Smoothing applied", "none (all settings produced crossings or invalid lines)")], notes
     iterations, offset, simplify, segment = applied
     if rejected:
-        notes.append("Smoothing was reduced automatically to avoid contour crossings or invalid lines.")
+        notes.append(info("Smoothing was reduced automatically to avoid contour crossings or invalid lines."))
     shift = max_displacement(smoothed, original)
     items = [
         ("Smoothing applied",
@@ -1020,7 +1147,8 @@ def _groundwater_smoothing_report(plan, applied, rejected, smoothed, original):
          f"{segment * cell:.4g} ({segment:g} cells), Chaikin {iterations} iteration(s), offset {offset:g}"
          + (" (reduced automatically to avoid crossings)" if rejected else "")),
         ("Maximum smoothing displacement", round(shift, 4) if shift is not None else "not measured (large output)"),
-        ("Smoothing validation", "no invalid geometries, no crossings between different levels"),
+        ("Smoothing validation", "no invalid geometries, no crossings between different levels" if checked
+         else "not checked (large output)"),
         ("Smoothing note", "Smoothing changes line geometry for readability only; it does not increase accuracy."),
     ]
     return items, notes

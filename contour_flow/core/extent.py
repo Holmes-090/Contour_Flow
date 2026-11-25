@@ -129,16 +129,30 @@ def point_processing_area(mode, points, hull, buffer_distance, boundary, custom_
         if polygon is not None:
             polygon = polygon.intersection(boundary)
         else:
-            polygon = QgsGeometry(boundary)
-            rectangle = rectangle.intersect(boundary.boundingBox())
+            polygon = QgsGeometry(boundary).intersection(QgsGeometry.fromRect(rectangle))
 
     if polygon is not None:
+        polygon = polygon_part(polygon)
         if polygon.isEmpty() or polygon.area() <= 0:
             raise ContourError("The interpolation extent and the boundary do not overlap.")
         rectangle = polygon.boundingBox() if rectangle is None else rectangle.intersect(polygon.boundingBox())
     if rectangle is None or rectangle.isEmpty() or rectangle.width() <= 0 or rectangle.height() <= 0:
         raise ContourError("The interpolation extent is empty.")
     return rectangle, polygon
+
+
+def polygon_part(geometry):
+    """Only the polygons of ``geometry`` (overlays can also return touching lines or points)."""
+    result = QgsGeometry(geometry)
+    if result.isNull():
+        return result
+    if result.type() != Qgis.GeometryType.Polygon:
+        result.convertGeometryCollectionToSubclass(Qgis.GeometryType.Polygon)
+    return result if result.type() == Qgis.GeometryType.Polygon else QgsGeometry()
+
+
+def share_text(fraction):
+    return f"{fraction:.0%}" if fraction >= 0.01 else "<1%"
 
 
 def fraction_outside(area_rectangle, area_polygon, hull):

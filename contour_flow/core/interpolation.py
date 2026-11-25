@@ -9,8 +9,6 @@ The interpolation mathematics is NOT reimplemented here. This module:
    over a given extent and cell size, producing a surface raster.
 """
 
-import math
-
 from qgis.core import QgsFeature, QgsFeatureRequest, QgsGeometry, QgsPointXY, QgsVectorLayer
 
 from ..utils.qgis_helpers import run_algorithm
@@ -24,44 +22,6 @@ _TIN_METHOD_PARAMETER = {METHOD_TIN_LINEAR: 0, METHOD_TIN_CLOUGH_TOCHER: 1}
 
 #: Field holding the value in the temporary point layer.
 VALUE_FIELD = "value"
-
-
-def _to_float(value):
-    """Return ``value`` as float, or ``None`` for NULL / non-numeric values."""
-    if value is None:
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):  # NULL arrives as a QVariant in QGIS 3
-        return None
-    return number if math.isfinite(number) else None
-
-
-def read_point_samples(layer, field_name, selected_only, feedback=None):
-    """Read ``(x, y, value)`` for every point vertex. The layer is not changed.
-
-    Multipoint features contribute one sample per part. Returns
-    ``(raw_samples, skipped_geometries)``. ``value`` is ``None`` where the
-    attribute is NULL or not a finite number.
-    """
-    index = layer.fields().lookupField(field_name)
-    request = QgsFeatureRequest()
-    request.setSubsetOfAttributes([index])
-    if selected_only:
-        request.setFilterFids(layer.selectedFeatureIds())
-
-    raw_samples, skipped_geometries = [], 0
-    for count, feature in enumerate(layer.getFeatures(request)):
-        if feedback is not None and count % 5000 == 0 and feedback.isCanceled():
-            break
-        geometry = feature.geometry()
-        if geometry is None or geometry.isNull() or geometry.isEmpty():
-            skipped_geometries += 1
-            continue
-        value = _to_float(feature.attribute(index))
-        for vertex in geometry.vertices():
-            raw_samples.append((vertex.x(), vertex.y(), value))
-    return raw_samples, skipped_geometries
 
 
 def read_point_rows(layer, field_names, selected_only, feedback=None):

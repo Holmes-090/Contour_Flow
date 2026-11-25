@@ -8,6 +8,8 @@ Run from the repository root with plain Python (no QGIS needed):
 
 import unittest
 
+from contour_flow.core.messages import INFO, WARNING, severity_of
+
 from contour_flow.core.input_validation import (
     DUPLICATES_KEEP_FIRST,
     DUPLICATES_MEAN,
@@ -154,7 +156,7 @@ class DuplicateReportTests(unittest.TestCase):
     def test_keep_first_warns_strongly(self):
         errors, warnings = self.report(SQUARE + [(10, 0, 9.0)], DUPLICATES_KEEP_FIRST)
         self.assertEqual(errors, [])
-        self.assertTrue(warnings[0].startswith("IMPORTANT:"))
+        self.assertEqual(severity_of(warnings[0]), WARNING)
         self.assertIn("(10, 0): 2, 9", warnings[0])
         self.assertIn("first value", warnings[0])
 
@@ -170,6 +172,7 @@ class DuplicateReportTests(unittest.TestCase):
         errors, warnings = self.report(SQUARE + [(10, 0, 2.0)], DUPLICATES_STOP)
         self.assertEqual(errors, [])
         self.assertIn("same value", warnings[0])
+        self.assertEqual(severity_of(warnings[0]), INFO)
 
 
 class CollinearTests(unittest.TestCase):

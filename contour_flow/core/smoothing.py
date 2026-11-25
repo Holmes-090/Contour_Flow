@@ -1,21 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Optional smoothing of contour lines with QGIS "Smooth" (``native:smoothgeometry``).
+"""Optional, scale-aware smoothing of contour lines.
 
-The algorithm uses Chaikin corner cutting: each iteration replaces every
-corner with two points at ``offset`` (0-0.5) along the adjacent segments.
-New vertices lie on the original segments, so smoothed lines stay inside a
-clip polygon the original lines were inside.
+1. Simplify (Douglas-Peucker, ``native:simplifygeometries``): removes the
+   one-vertex-per-cell noise of GDAL contours.
+2. Densify (``native:densifygeometriesgivenaninterval``): bounds the segment
+   length, and so how far step 3 can move a line.
+3. Chaikin corner cutting (``native:smoothgeometry``).
+4. Validate: invalid geometries, and crossings between lines of different
+   value. If there are any, the next milder setting is used.
+
+Lines are smoothed *before* clipping, so the clip edge stays exact for any
+boundary shape.
 
 Smoothing changes contour geometry only. Source values and the surface
 raster are untouched. It is cosmetic, and it can move lines slightly away
 from the interpolated values, which is why it is off by default and
 recorded in the metadata. Smoothing never makes contours more accurate.
-
-Groundwater Mode uses a scale-aware pipeline (``smooth_groundwater``):
-simplify, densify, Chaikin, then validate, with automatic milder fallbacks.
 """
 
-from qgis.core import QgsSpatialIndex
+from qgis.core import QgsGeometry, QgsSpatialIndex
 
 from ..utils.qgis_helpers import result_vector_layer, run_algorithm
 
@@ -23,12 +26,12 @@ SMOOTH_ALGORITHM = "native:smoothgeometry"
 SIMPLIFY_ALGORITHM = "native:simplifygeometries"
 DENSIFY_ALGORITHM = "native:densifygeometriesgivenaninterval"
 
-#: Displacement is measured only below this many vertices (Hausdorff distance cost).
-DISPLACEMENT_MAX_VERTICES = 300_000
+#: Crossings and displacement are checked only below this many vertices (cost).
+CHECK_MAX_VERTICES = 400_000
 
 
 def simplify_lines(lines, tolerance, context, feedback):
-    """Douglas-Peucker simplification (QGIS "Simplify"), used before smoothing in Groundwater Mode."""
+    """Douglas-Peucker simplification (QGIS "Simplify"), the first smoothing step."""
     result = run_algorithm(
         SIMPLIFY_ALGORITHM,
         {"INPUT": lines, "METHOD": 0, "TOLERANCE": tolerance, "OUTPUT": "memory:"},
@@ -46,6 +49,10 @@ def densify_lines(lines, interval, context, feedback):
     return result_vector_layer(result["OUTPUT"], lines.name())
 
 
+def vertex_count(lines):
+    return sum(f.geometry().constGet().nCoordinates() for f in lines.getFeatures() if not f.geometry().isNull())
+
+
 def max_displacement(smoothed, original):
     """Largest Hausdorff distance between each smoothed line and its original, or ``None``.
 
@@ -54,8 +61,7 @@ def max_displacement(smoothed, original):
     if smoothed.featureCount() != original.featureCount():
         return None
     pairs = list(zip(smoothed.getFeatures(), original.getFeatures()))
-    vertices = sum(f.geometry().constGet().nCoordinates() for f, _o in pairs if not f.geometry().isNull())
-    if vertices > DISPLACEMENT_MAX_VERTICES:
+    if vertex_count(smoothed) > CHECK_MAX_VERTICES:
         return None
     worst = 0.0
     for new, old in pairs:
@@ -65,14 +71,15 @@ def max_displacement(smoothed, original):
     return worst
 
 
-def smooth_groundwater(lines, cell_size, steps, context, feedback):
-    """Scale-aware smoothing with validation. Returns ``(lines, applied, rejected)``.
+def smooth_validated(lines, cell_size, steps, context, feedback):
+    """Scale-aware smoothing with validation. Returns ``(lines, applied, rejected, checked)``.
 
     ``steps`` are ``(iterations, offset, simplify_cells, segment_cells)`` from
     the chosen setting to milder ones. The first result without invalid
     geometries or crossings of different levels is kept. If every step has
     problems, the unsmoothed lines are returned with ``applied = None``.
     ``rejected`` lists ``(step, invalid, crossings)`` for rejected steps.
+    ``checked`` is False when the output is too large to check for crossings.
     """
     rejected = []
     for step in steps:
@@ -83,14 +90,16 @@ def smooth_groundwater(lines, cell_size, steps, context, feedback):
         if segment > 0:
             result = densify_lines(result, segment * cell_size, context, feedback)
         result = smooth_lines(result, iterations, offset, context, feedback)
-        invalid, crossings = geometry_problems(result)
+        if vertex_count(result) > CHECK_MAX_VERTICES:
+            return result, step, rejected, False
+        invalid, crossings = geometry_problems(result, feedback=feedback)
         if not invalid and not crossings:
-            return result, step, rejected
+            return result, step, rejected, True
         rejected.append((step, invalid, crossings))
-    return lines, None, rejected
+    return lines, None, rejected, True
 
 
-def geometry_problems(lines, value_field="value"):
+def geometry_problems(lines, value_field="value", feedback=None):
     """Return ``(invalid_count, crossing_pairs)`` for a contour layer.
 
     A crossing is two lines with *different* contour values that intersect;
@@ -104,12 +113,16 @@ def geometry_problems(lines, value_field="value"):
         index.addFeature(feature)
     crossings = 0
     for fid, feature in features.items():
+        if feedback is not None and feedback.isCanceled():
+            break
         geometry = feature.geometry()
+        engine = QgsGeometry.createGeometryEngine(geometry.constGet())
+        engine.prepareGeometry()
         for other_id in index.intersects(geometry.boundingBox()):
             if other_id <= fid:
                 continue
             other = features[other_id]
-            if other[value_field] != feature[value_field] and geometry.intersects(other.geometry()):
+            if other[value_field] != feature[value_field] and engine.intersects(other.geometry().constGet()):
                 crossings += 1
     return invalid, crossings
 

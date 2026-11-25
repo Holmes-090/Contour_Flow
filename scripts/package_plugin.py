@@ -54,6 +54,7 @@ REQUIRED = [
     "core/intervals.py", "core/grid.py", "core/report.py", "core/interpolation.py",
     "core/extent.py", "core/contouring.py", "core/clipping.py", "core/smoothing.py",
     "core/styling.py", "core/output.py", "core/groundwater.py", "core/flow.py",
+    "core/messages.py", "core/sources.py",
     "utils/__init__.py", "utils/qgis_helpers.py",
 ]
 #: Path fragments that must never be packaged.
@@ -272,7 +273,7 @@ ok("dialog opens", dialog is not None and dialog.isVisible() and dialog.windowTi
 
 dialog.point_mode_radio.setChecked(True)
 dialog.point_layer_combo.setLayer(layers["sample_wells"])
-dialog.value_field_combo.setField("gw_elev")
+dialog.value_field_combo.setCurrentIndex(dialog.value_field_combo.findData("gw_elev"))
 dialog.boundary_layer_combo.setLayer(layers["site_boundary"])
 before = set(project.mapLayers())
 dialog.generate_button.click()

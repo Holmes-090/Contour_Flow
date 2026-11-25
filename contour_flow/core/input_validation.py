@@ -13,7 +13,7 @@ Two levels of checking:
 Design notes:
 
 * This module does not import ``qgis``. Everything takes plain values, so it
-  can be unit-tested with ordinary Python. ``is_numeric_field`` only calls
+  can be unit-tested with ordinary Python. ``value_field_choices`` only calls
   methods on the layer object it is given.
 * Checks report problems as short, plain-language sentences and never modify
   any layer.
@@ -24,22 +24,11 @@ Design notes:
 import math
 from dataclasses import dataclass, field
 
+from .messages import info
+
 #: Feature-use modes for point input.
 FEATURES_ALL = "all"
 FEATURES_SELECTED = "selected"
-
-
-def is_numeric_field(layer, field_name):
-    """Return True if ``layer`` has a numeric field called ``field_name``.
-
-    :param layer: a ``QgsVectorLayer`` (or ``None``).
-    :param field_name: field name as returned by ``QgsFieldComboBox.currentField()``.
-    """
-    if layer is None or not field_name:
-        return False
-    fields = layer.fields()
-    index = fields.lookupField(field_name)
-    return index >= 0 and fields.at(index).isNumeric()
 
 
 def usable_feature_count(feature_mode, total_count, selected_count):
@@ -206,8 +195,8 @@ GROUNDWATER_DUPLICATE_NOTE = (
 def point_data_report(samples, field_name, groundwater=False):
     """Return ``(errors, warnings)`` for prepared point samples.
 
-    Warnings starting with "IMPORTANT:" deserve the user's attention before
-    the contours are relied on. ``groundwater`` adds the hydrogeological
+    Errors block the run. Warnings are ``messages``: amber by default, ``info``
+    where nothing is questionable. ``groundwater`` adds the hydrogeological
     meaning of conflicting duplicate locations.
     """
     errors, warnings = [], []
@@ -219,17 +208,17 @@ def point_data_report(samples, field_name, groundwater=False):
                 "then fix the data or choose another duplicate option."
             )
         elif samples.duplicate_mode == DUPLICATES_MEAN:
-            warnings.append(f"IMPORTANT: {text}. Their values were averaged, as chosen.")
+            warnings.append(f"{text}. Their values were averaged, as chosen.")
         else:
             warnings.append(
-                f"IMPORTANT: {text}. Only the first value at each location was used. "
+                f"{text}. Only the first value at each location was used. "
                 "Check whether these are different wells, screens or intervals."
             )
     if samples.equal_duplicate_locations:
-        warnings.append(
+        warnings.append(info(
             f"{samples.equal_duplicate_locations} location(s) have several points with the "
             "same value; one point per location was used."
-        )
+        ))
     if samples.skipped_geometries:
         warnings.append(
             f"{samples.skipped_geometries} feature(s) skipped: empty or missing geometry."
@@ -285,15 +274,15 @@ def raster_range_problem(vmin, vmax, valid_cells, band=1):
     return None
 
 
-# ------------------------------------------------------- groundwater fields
+# ------------------------------------------------------------- value fields
 
 #: Features read to decide whether a text field holds numeric values.
 TEXT_FIELD_SAMPLE = 500
 TEXT_FIELD_NOTE = "text field, numeric values detected"
 
 
-def groundwater_field_choices(layer, sample_size=TEXT_FIELD_SAMPLE):
-    """Fields that can hold groundwater values: ``[(name, label, is_text)]``.
+def value_field_choices(layer, sample_size=TEXT_FIELD_SAMPLE):
+    """Fields that can hold values to contour: ``[(name, label, is_text)]``.
 
     Numeric fields are offered as they are. Text fields are offered when most
     of their non-empty values (in the first ``sample_size`` features) convert

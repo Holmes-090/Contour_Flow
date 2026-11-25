@@ -68,7 +68,7 @@ class ContourFlowPlugin:
                 # dialog, not loading the plugin itself.
                 from .ui.contour_dialog import ContourDialog
 
-                self.dialog = ContourDialog(self.iface.mainWindow(), self.iface.mapCanvas())
+                self.dialog = ContourDialog(self.iface.mainWindow(), self.iface.mapCanvas(), self.iface)
             except Exception:  # noqa: BLE001 - report any failure to the user
                 self.dialog = None
                 log_message(

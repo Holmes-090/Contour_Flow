@@ -16,9 +16,10 @@ NoData value, which creates false contours along the edge. Cell-based
 masking is also only accurate to about half a cell. Clipping the vectors
 gives an exact edge.
 
-``mask_surface`` (``gdal:cliprasterbymasklayer``) is used only for the
-optional surface output. That surface is the plugin's own Float32 raster
-with a known NoData value.
+``mask_surface`` (``gdal:cliprasterbymasklayer``) is used only on the plugin's
+own Float32 surface, which has a known NoData value: for the optional surface
+output, and to remove the cells outside the points' hull that QGIS's
+Clough-Tocher interpolation fills with zeros.
 """
 
 from qgis.core import QgsFeature, QgsGeometry, QgsVectorLayer
@@ -62,8 +63,11 @@ def crop_raster(raster, rectangle, context, feedback):
     return result["OUTPUT"]
 
 
-def mask_surface(raster_path, polygon, crs, nodata, output, context, feedback):
-    """Mask the plugin's surface raster to ``polygon``. Returns the output path."""
+def mask_surface(raster_path, polygon, crs, nodata, output, context, feedback, crop=True):
+    """Mask the plugin's surface raster to ``polygon``. Returns the output path.
+
+    ``crop=False`` keeps the raster's grid exactly (same cells, only NoData outside).
+    """
     mask = polygon_layer(polygon, crs, "contour_flow_mask")
     result = run_algorithm(
         MASK_RASTER_ALGORITHM,
@@ -71,8 +75,8 @@ def mask_surface(raster_path, polygon, crs, nodata, output, context, feedback):
             "INPUT": raster_path,
             "MASK": mask,
             "NODATA": nodata,
-            "CROP_TO_CUTLINE": True,
-            "KEEP_RESOLUTION": True,
+            "CROP_TO_CUTLINE": crop,
+            "KEEP_RESOLUTION": crop,
             "OUTPUT": output,
         },
         context,
