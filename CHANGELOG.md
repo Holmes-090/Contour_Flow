@@ -21,8 +21,37 @@ interpretations of the data. Tested on QGIS 3.44.15 LTR (Windows).
   instead of 11, starting at 0.25 m). The surface is now masked to the hull.
 - All TIN contours now end exactly at the hull; they could overshoot it by up to
   half a cell.
-- Flow arrows in a geographic CRS no longer carry azimuths, per-degree
+- Flow arrows in a geographic or unknown CRS no longer carry azimuths,
   "gradients" or a general direction, which would be wrong; a warning says so.
+
+From an independent audit (all reproduced first, each with a regression test):
+
+- **Smoothed contours are always checked** for crossings and invalid lines. Above
+  400,000 vertices smoothing used to be accepted unchecked; a large noisy output
+  had 542 crossings.
+- **Clough–Tocher overshoot:** the 1000-level limit is checked again on the real
+  surface before contouring, and overshoot of the data range is reported.
+- **No dimensionless hydraulic gradient** is reported, because head and map units
+  cannot be confirmed to match (metre heads with foot coordinates were off by a
+  factor of 3.28). The arrow field `gradient` is documented as head change per
+  map unit.
+- **Text fields** can always be chosen. The first 500 values only decide the
+  label. Numbers are parsed strictly: `1_000`, `1,000` and non-ASCII digits are
+  skipped, not guessed.
+- **Failed or cancelled runs** remove half-written GeoTIFFs and GeoPackage layers,
+  report cleanup failures, and never end in success. A Cancel that arrives after
+  the outputs were saved and opened keeps them and says so.
+- **The off-trend well check is removed:** it missed a 10 m error in a five-well
+  set and flagged real recharge mounds.
+- **Hidden-but-labeled contour classes** explain in the legend how to show the
+  lines again (ticking the class is not enough).
+- **GeoPackage outputs** keep their metadata abstract and the source-values
+  marker after reopening.
+- **Intervals below the processing precision** (below 1e-5, or too fine for
+  32-bit values) are refused instead of returning no contours.
+- **A boundary without a known CRS** is refused instead of being assumed to match.
+- **The summary follows attribute and geometry edits**, and Generate is disabled
+  while the plan has blocking errors.
 - Messages of an earlier run are cleared when a new run starts.
 - The sample project opens on the site and no longer warns about a missing font.
 - With a boundary, IDW over the point network no longer overshoots the network's
@@ -39,8 +68,9 @@ interpretations of the data. Tested on QGIS 3.44.15 LTR (Windows).
   otherwise. Metadata of existing layers stays readable. For scripts:
   `ContourRequest.mode` and `gw_value_method` are replaced by `calculate_head`
   and `groundwater_qa`.
-- **Smoothing is the same for all inputs:** simplify, densify, Chaikin, checked
-  for crossings and invalid lines. General contours used plain Chaikin before.
+- **Smoothing is the same for all inputs:** simplify, densify, Chaikin, every
+  result checked for crossings and invalid lines. General contours used plain
+  Chaikin before.
 - **Interpolation method, extent and smoothing** are in the main view; technical
   settings stay in Advanced.
 
@@ -63,10 +93,10 @@ interpretations of the data. Tested on QGIS 3.44.15 LTR (Windows).
   never treated as 0.
 - **Calculated groundwater elevation** (measuring point − depth to water).
 - **Groundwater QA** (warnings; wells are never removed): nested wells, heads
-  above ground, negative depth to water, off-trend wells.
-- **Flow arrows** from the gradient of the interpolated surface, with a
-  generalized direction when they agree, and the hydraulic gradient for
-  projected CRSs. No velocity or flux.
+  above ground, negative depth to water.
+- **Flow arrows** showing interpreted hydraulic-gradient directions of the
+  interpolated surface, with a generalized direction when they agree, in a known
+  projected CRS. No dimensionless gradient, velocity or flux.
 - **Sample project:** example results with custom styling, hidden minor lines,
   flow arrows and source values; `mp_elev`, `dtw` and `wl_text` fields.
 

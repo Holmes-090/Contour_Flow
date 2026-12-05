@@ -67,7 +67,7 @@ tests\integration\run_qgis_integration_tests.bat
 | `boundary_multi` (EPSG:32633) | A two-part multipolygon plus an invalid "bow-tie" | Multipart handling, repair, and selected-only mode. |
 | `gradient_dem.tif` (EPSG:32633) | 200 × 100 cells of 1 m, value `50 + 0.1·column`, NoData −9999 | Contour level L must lie on the line x = (L − 50)/0.1 + 0.5 m. |
 | `gw_wells` (EPSG:32633) | 13 wells over 200 × 200 m with `head`, `mp_elev`, `dtw`, `ground`, `wl_text`, plus 4 records without a usable head (NULL, `Dry`, `N/A`, blank) | Heads lie on `100 − 0.01·dx + 0.01·dy`, so flow is exactly **south-east (135°)** with gradient 0.01·√2. |
-| `gw_qa_wells` | The 13 wells with one +1.5 m off-trend head, one head above ground and a nested well with a different head | Each QA warning has exactly one known cause. |
+| `gw_qa_wells` | The 13 wells with one +1.5 m off-trend head (deliberately not flagged), one head above ground and a nested well with a different head | Each QA warning has exactly one known cause. |
 | `gw_boundary_wgs84` (EPSG:4326) | The UTM rectangle (20, 20)–(180, 120) | Boundary-clipped arrows and contours across CRSs. |
 
 ### What the suite verifies
@@ -98,7 +98,7 @@ tests\integration\run_qgis_integration_tests.bat
 | GW calculated head | MP − DTW gives 13 heads and the same levels as the head field; the metadata names the calculation; the same field twice is an error. |
 | GW numeric text field | `wl_text` is offered as "text field, numeric values detected", `well_id` is not; 13 used, 2 NULL/blank and 2 text (`Dry`, `N/A`) reported; minimum head shows no text became 0; a field with no numbers is an error. |
 | GW boundary in another CRS | WGS84 boundary: contours and arrows inside it, for both the hull and the boundary arrow areas; still south-east. |
-| GW QA warnings and errors | Nested-well, head-above-ground (naming the right feature) and off-trend warnings, with the run still allowed; errors for fewer than 3 wells and raster input; the IDW warning and TIN note for arrows beyond the wells; no azimuth, gradient or general direction in a geographic CRS; TIN draws no arrows outside the hull; geographic-CRS warning. |
+| GW QA warnings and errors | Nested-well and head-above-ground (naming the right feature) warnings, no off-trend check, with the run still allowed; errors for fewer than 3 wells and raster input; the IDW warning and TIN note for arrows beyond the wells; no azimuth, gradient or general direction in a geographic CRS; TIN draws no arrows outside the hull; geographic-CRS warning. |
 | Unified: generic contours | The request has no mode. A generic run on well data has no groundwater wording, name or metadata; calculation, QA and arrows each work alone. |
 | Severity | Eight conditions map to warning or note. Dialog: amber summary/status/message bar for warnings, red only when blocked, Generate stays enabled for warnings. |
 | Selection buttons | *Select on Map* sets the active layer and triggers QGIS's Select Features action (fake `iface`, real `QAction`); live count; *Clear*; following the input layer. |
@@ -106,6 +106,17 @@ tests\integration\run_qgis_integration_tests.bat
 | Styling | Custom colors, widths, solid/dash/dot/dash-dot, label color/size/decimals/halo. Minor hidden: features kept, labels as QGIS really draws them (rendered), class can be shown again. Invalid styles refused. |
 | Source-point labels | The drawn labels are exactly `[value]` for used points: existing, calculated, numeric-text, selected only, averaged duplicates. Precision, color, halo, metadata. The source layer's labels, style and data are unchanged, and both label sets are drawn together. GeoPackage, removal, not offered as input, off by default. |
 | Unified dialog | No mode selector; method in the main view; technical controls in Advanced; groundwater defaults applied, restored, and never overriding a user choice; presets fill controls, edits become *Custom*; Generate adds contours, arrows and source values; raster ignores point options; new fields are offered. |
+| Audit F01 smoothing | 1.3 million vertices: the returned contours have 0 crossings and 0 invalid lines, and the metadata says checked or skipped; a crossing result is never returned. |
+| Audit F02 Clough-Tocher | Positive, negative, zero-crossing, small and groundwater ranges: planning passes but the run stops when the real surface needs more than 1000 levels; overshoot warning at coarse intervals; never for TIN Linear. |
+| Audit F03 units/CRS | Feet CRS: direction from grid north, no dimensionless gradient, field documented per foot. Unknown CRS: no azimuth, gradient or direction, amber warning. |
+| Audit F04 text fields | 500 blank/N/A values then numbers: offered in the dialog; selected-only uses exactly the selected numbers; `1_000` and `102,5` skipped. |
+| Audit F05 rollback | Failures injected after a layer/GeoTIFF was created: nothing left, existing GeoPackage layers and a user's file untouched, a failed cleanup is reported. |
+| Audit F06 cancellation | Cancel mid-write and after all writes (new and existing GeoPackage): cancelled and rolled back. While loading: kept and reported. Temporary output: cancelled. |
+| Audit F08 legend | An unticked class comes back by ticking it; a transparent class says how to restore it; the plugin's own control gives full opacity. |
+| Audit F09 GeoPackage | Reopened in a separate process: abstract, settings JSON and the derived marker are all there. |
+| Audit F10 precision | 1e-5 works; smaller intervals and Float32-limited ones are refused with a reason. |
+| Audit F11 boundary CRS | Unknown boundary CRS refused (points and raster); unknown input CRS with a boundary refused. |
+| Audit F12 live summary | Editing values updates the summary and disables Generate while blocked; undoing enables it again. |
 
 ### Reading a failure
 
@@ -182,12 +193,15 @@ ground on real QGIS, so they are not part of the project's test suite.
 - Groundwater features (0.2.0 development): running on the sample data found
   that Douglas-Peucker followed by Chaikin moved lines by up to 5.5 m and could
   make them cross. Densifying first, validating, and falling back to milder
-  settings fixed this (≤ 1 m). The outlier check flagged a real recharge mound;
+  settings fixed this (≤ 1 m). The outlier check flagged a real recharge mound (the
+  check was later removed, see below);
   a minimum deviation of 10 % of the head range fixed that.
 - UI consolidation (0.2.0 development, branch `ui-consolidation`): 157 unit
   tests and **32 real-QGIS tests** pass, together with the package test. The new
   extent test found that Clough-Tocher contours were wrong at the edge of the
   data in every version so far (see CHANGELOG.md).
+- Independent audit remediation (2026-12-05): 13 of 14 findings reproduced
+  before fixing (F12 partly), each with a regression test above.
 - 0.2.0 release validation (2026-11-24): the same suites, 22 install checks, and
   a scripted run inside the **real QGIS 3.44.15 desktop** (clean profile, real
   `iface`, canvas and select tool; Qt-level mouse events). It covered the

@@ -25,6 +25,15 @@ class ParseNumberTests(unittest.TestCase):
         self.assertEqual(gw.parse_number(float("nan")), (None, gw.PARSE_TEXT))
         self.assertEqual(gw.parse_number(True), (None, gw.PARSE_TEXT))
 
+    def test_number_syntax_is_strict(self):
+        # Audit F04: never guess separators, units or non-ASCII digits.
+        ok = {"1e2": 100.0, " +2.5e1 ": 25.0, "-.5": -0.5, "7.": 7.0, "-3": -3.0}
+        for text, number in ok.items():
+            self.assertEqual(gw.parse_number(text), (number, gw.PARSE_OK), text)
+        for text in ("1_000", "1,000", "202,51", "1 000", "5 m", "12ft", "\u0661\u0662\u0663", "0x10", "1e", ".", "+",
+                     "1.2.3", "--1", "infinity", "NaN"):
+            self.assertEqual(gw.parse_number(text), (None, gw.PARSE_TEXT), text)
+
     def test_qvariant_like_null(self):
         class FakeNull:
             def isNull(self):
@@ -89,42 +98,11 @@ class QaTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("-0.2", warnings[0])
 
-    def plane_points(self, outlier=None):
-        points = []
-        for i, (x, y) in enumerate([(0, 0), (100, 0), (0, 100), (100, 100), (50, 50), (25, 75), (75, 25),
-                                    (60, 90), (90, 40), (10, 40)]):
-            h = 100 - 0.01 * x + 0.02 * y + 0.01 * math.sin(i)  # gradient + tiny noise
-            if outlier == i:
-                h += 1.5
-            points.append((x, y, h))
-        return points
-
-    def test_regional_gradient_is_not_an_outlier(self):
-        self.assertEqual(gw.trend_outliers(self.plane_points()), [])
-
-    def test_off_trend_well_is_flagged(self):
-        flagged = gw.trend_outliers(self.plane_points(outlier=4))
-        self.assertEqual([i for i, _r, _z in flagged], [4])
-        self.assertGreater(flagged[0][1], 1.0)  # least-squares plane is pulled slightly towards the outlier
-        self.assertEqual(severity_of(gw.outlier_warnings(self.plane_points(outlier=4))[0]), WARNING)
-
-    def test_small_local_feature_is_not_flagged(self):
-        # a 0.15 m mound on a 3 m head range: statistically unusual but below 10 % of the range
-        points = self.plane_points()
-        x, y, h = points[4]
-        points[4] = (x, y, h + 0.15)
-        self.assertEqual(gw.trend_outliers(points), [])
-        self.assertEqual([i for i, _r, _z in gw.trend_outliers(points, min_range_share=0)], [4])
-
-    def test_outliers_need_enough_points(self):
-        self.assertEqual(gw.trend_outliers(self.plane_points(outlier=1)[:4]), [])
-
-    def test_planar_trend_recovers_plane(self):
-        a, b, c = gw.planar_trend([(x, y, 5 + 2 * x - 3 * y) for x, y in [(0, 0), (1, 0), (0, 1), (2, 3), (5, 1)]])
-        self.assertAlmostEqual(a, 5)
-        self.assertAlmostEqual(b, 2)
-        self.assertAlmostEqual(c, -3)
-        self.assertIsNone(gw.planar_trend([(0, 0, 1), (1, 1, 2), (2, 2, 3)]))
+    def test_off_trend_check_is_removed(self):
+        # Audit F07: a planar-trend "outlier" test missed a 10 m error in a 5-well set
+        # (MAD = 0) and flagged real recharge mounds, so it is not part of the QA.
+        for name in ("trend_outliers", "outlier_warnings", "planar_trend"):
+            self.assertFalse(hasattr(gw, name), name)
 
 
 class FlowTests(unittest.TestCase):
@@ -193,6 +171,8 @@ class DensityAndWordingTests(unittest.TestCase):
     def test_disclaimer_is_an_interpretation_without_transport_terms(self):
         text = gw.DISCLAIMER.lower()
         self.assertIn("interpretation", text)
+        self.assertIn("anisotropic", text)
+        self.assertIn("not measured groundwater flow", text)
         for word in ("velocity", "plume", "advection", "dispersion", "darcy"):
             self.assertNotIn(word, text.replace("not a velocity", ""))
 
@@ -245,7 +225,18 @@ class FieldChoiceTests(unittest.TestCase):
         rows = [F.Feature(v) for v in [("MW-1", 101.2, " 101.20"), ("MW-2", None, "Dry"),
                                        ("MW-3", 100.4, "100.4"), ("MW-4", 99.9, None)]]
         choices = value_field_choices(F.Layer(fields, rows))
-        self.assertEqual(choices, [("head", "head", False), ("WL", f"WL — {TEXT_FIELD_NOTE}", True)])
+        # numbers first, then numeric-looking text, then other text (selectable, never hidden)
+        self.assertEqual(choices, [("head", "head", False), ("WL", f"WL — {TEXT_FIELD_NOTE}", True),
+                                   ("well_id", "well_id — text field", True)])
+
+    def test_text_field_with_numbers_late_is_still_offered(self):
+        # Audit F04: the first 500 values were blank/N/A, the last ones numbers.
+        from contour_flow.core.input_validation import value_field_choices
+
+        F = FieldChoiceTests
+        fields = F.Fields([F.Field("v", False)])
+        rows = [F.Feature(("" if i % 2 else "N/A",)) for i in range(500)] + [F.Feature(("101.5",))]
+        self.assertEqual([name for name, _t, _x in value_field_choices(F.Layer(fields, rows))], ["v"])
         self.assertEqual(value_field_choices(None), [])
 
 

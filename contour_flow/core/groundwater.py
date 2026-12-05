@@ -16,6 +16,7 @@ the hydraulic gradient, not measured flow.
 """
 
 import math
+import re
 from dataclasses import dataclass, field
 
 #: Where flow arrows may be drawn ("spatial support").
@@ -36,13 +37,6 @@ ARROW_COUNT_DEFAULT = 9
 #: Values in a text field count as numeric when at least this share converts.
 NUMERIC_TEXT_THRESHOLD = 0.5
 
-#: Robust z-score above which a residual from the planar trend is flagged.
-OUTLIER_Z = 3.5
-OUTLIER_MIN_POINTS = 5
-#: ...and the deviation must be at least this share of the site's head range,
-#: so real local features (a small recharge mound) are not flagged.
-OUTLIER_MIN_RANGE_SHARE = 0.10
-
 #: Generalized direction is reported only above this consistency (0..1).
 DIRECTION_CONSISTENCY = 0.8
 DIRECTION_MIN_ARROWS = 3
@@ -51,12 +45,17 @@ COMPASS_8 = ("north", "northeast", "east", "southeast", "south", "southwest", "w
 
 DISCLAIMER = (
     "Groundwater contours and flow arrows are interpretations derived from the supplied "
-    "monitoring data and interpolation settings. Flow arrows show the interpreted "
-    "hydraulic-gradient direction of the interpolated surface, not measured groundwater flow."
+    "monitoring data and interpolation settings. Flow arrows show interpreted hydraulic-gradient "
+    "directions derived from the interpolated head surface, not measured groundwater flow; in "
+    "anisotropic aquifers the actual flow direction can differ from the gradient direction."
 )
 
 
 # ------------------------------------------------------------ number parsing
+
+#: Plain decimal numbers with optional sign and exponent, ASCII only. Decimal
+#: commas, thousands separators and units are not guessed: such text is skipped.
+NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
 
 PARSE_OK = "ok"
 PARSE_NULL = "null"
@@ -84,10 +83,9 @@ def parse_number(value):
         text = value.strip()
         if not text:
             return None, PARSE_BLANK
-        try:
-            number = float(text)
-        except ValueError:
+        if not NUMBER_TEXT.fullmatch(text):  # Python's float() would also take "1_000" and non-ASCII digits
             return None, PARSE_TEXT
+        number = float(text)
         return (number, PARSE_OK) if math.isfinite(number) else (None, PARSE_TEXT)
     # QVariant NULL and other wrappers: try a numeric conversion, else NULL.
     try:
@@ -230,94 +228,6 @@ def negative_depth_to_water(records, limit=3):
     return [
         f"{len(hits)} reading(s) have a negative depth to water ({examples}{more}), i.e. water above the "
         "measuring point. Possible for flowing wells, otherwise check the sign convention and data entry."
-    ]
-
-
-def _solve3(a, b):
-    """Solve a 3x3 linear system with partial pivoting; None if singular."""
-    m = [row[:] + [rhs] for row, rhs in zip(a, b)]
-    for col in range(3):
-        pivot = max(range(col, 3), key=lambda r: abs(m[r][col]))
-        if abs(m[pivot][col]) < 1e-12:
-            return None
-        m[col], m[pivot] = m[pivot], m[col]
-        for row in range(3):
-            if row != col:
-                factor = m[row][col] / m[col][col]
-                m[row] = [v - factor * p for v, p in zip(m[row], m[col])]
-    return [m[i][3] / m[i][i] for i in range(3)]
-
-
-def planar_trend(points):
-    """Least-squares plane h = a + b*x + c*y through ``(x, y, h)`` points (None if degenerate)."""
-    n = len(points)
-    if n < 3:
-        return None
-    mx = sum(p[0] for p in points) / n  # centre coordinates for numerical stability
-    my = sum(p[1] for p in points) / n
-    sxx = sxy = syy = sx = sy = sh = sxh = syh = 0.0
-    for x, y, h in points:
-        x, y = x - mx, y - my
-        sx += x
-        sy += y
-        sh += h
-        sxx += x * x
-        sxy += x * y
-        syy += y * y
-        sxh += x * h
-        syh += y * h
-    solution = _solve3([[n, sx, sy], [sx, sxx, sxy], [sy, sxy, syy]], [sh, sxh, syh])
-    if solution is None:
-        return None
-    a, b, c = solution
-    return a - b * mx - c * my, b, c
-
-
-def trend_outliers(points, z_threshold=OUTLIER_Z, min_points=OUTLIER_MIN_POINTS,
-                   min_range_share=OUTLIER_MIN_RANGE_SHARE):
-    """Indices of points far from the site-wide planar trend.
-
-    Residuals from a least-squares plane are compared with a robust z-score
-    (modified z = 0.6745 * |r - median| / MAD, Iglewicz & Hoaglin). Removing
-    the plane first means a regional gradient is not mistaken for outliers.
-    To stay conservative a point is flagged only if the deviation is also at
-    least ``min_range_share`` of the head range.
-    Returns ``[(index, residual, z), ...]``; nothing is removed.
-    """
-    if len(points) < min_points:
-        return []
-    plane = planar_trend(points)
-    if plane is None:
-        return []
-    a, b, c = plane
-    residuals = [h - (a + b * x + c * y) for x, y, h in points]
-    med = _median(residuals)
-    mad = _median([abs(r - med) for r in residuals])
-    if mad <= 1e-12:
-        return []
-    heads = [h for _x, _y, h in points]
-    min_deviation = min_range_share * (max(heads) - min(heads))
-    flagged = []
-    for index, residual in enumerate(residuals):
-        z = 0.6745 * abs(residual - med) / mad
-        if z > z_threshold and abs(residual - med) >= min_deviation:
-            flagged.append((index, residual, z))
-    return flagged
-
-
-def outlier_warnings(points, limit=3):
-    flagged = trend_outliers(points)
-    if not flagged:
-        return []
-    examples = "; ".join(
-        f"({points[i][0]:.10g}, {points[i][1]:.10g}): head {points[i][2]:g}, {r:+.3g} from the trend"
-        for i, r, _z in flagged[:limit]
-    )
-    more = " ..." if len(flagged) > limit else ""
-    return [
-        f"{len(flagged)} well(s) differ strongly from the site-wide head trend ({examples}{more}); "
-        f"robust z-score above {OUTLIER_Z:g} and at least {OUTLIER_MIN_RANGE_SHARE:.0%} of the head range. "
-        "They are kept; check for data-entry, datum or different-aquifer issues."
     ]
 
 

@@ -180,21 +180,28 @@ property (any of them on) only selects layer names and wording.
    number". Nothing is ever treated as 0. Calculated heads are `MP - DTW`.
 2. **QA** (warnings, never removal):
    - the nested-well explanation for conflicting duplicate locations;
-   - head above ground (if a ground field is set) and negative depth to water;
-   - off-trend wells: least-squares plane, then a robust modified z-score
-     of the residuals (> 3.5, at least 5 wells) **and** a deviation of at
-     least 10 % of the head range.
+   - head above ground (if a ground field is set) and negative depth to water.
+
+   An "off-trend well" check (robust z-score of residuals from a fitted plane)
+   was removed before 0.2.0: an independent audit showed it missed a 10 m error
+   in a five-well set (zero MAD) and flagged real recharge mounds.
 3. **Flow arrows** (`flow.build_flow_arrows`): seeds on a regular grid over
    the arrow area, spaced `sqrt(area / count)`. At each seed the head gradient
    comes from central finite differences of the surface raster
    (`provider.sample` at ±d in x and y, with d = max(2 cells, 0.15 × spacing)).
    The flow vector is `-grad h`, and the azimuth is clockwise from grid
-   north (not reported in a geographic CRS). A seed needs all four samples and the whole arrow inside the area:
+   north. Azimuths need a known projected CRS; otherwise they stay empty.
+   The `gradient` field is the head change per map unit. A seed needs all four samples and the whole arrow inside the area:
    convex hull (default), hull + buffer, boundary, or the whole contoured area.
 4. **Generalized direction:** the circular mean of the arrow azimuths, only for
-   at least 3 arrows with a mean resultant length of at least 0.8. The
-   **hydraulic gradient** (median and range) only for a projected CRS. No
-   velocity or flux is computed.
+   at least 3 arrows with a mean resultant length of at least 0.8, and only in a
+   known projected CRS. **No dimensionless hydraulic gradient** is reported: head
+   units cannot be confirmed to match the map unit. No velocity or flux is
+   computed.
+5. **Surface range:** after interpolation the real surface range is read.
+   Clough-Tocher can overshoot the data, so the 1000-level limit is checked
+   again on the surface (the run stops before contouring if it is exceeded),
+   and an overshoot of more than 1 % of the data range is reported.
 
 ### Source values: `core/sources.py`
 
@@ -224,6 +231,11 @@ strings) and notes (`info`, neutral).
   a cell further). QGIS's Clough-Tocher writes **0**, not NoData, outside the
   hull; unmasked, GDAL draws a stack of false contours along the edge. The
   surface is therefore masked to the hull (same grid) before contouring.
+- **Boundary CRS:** a boundary layer, and the input it is compared with, must
+  have a known CRS. Neither is ever assumed.
+- **Precision envelope** (`intervals.precision_problem`): intervals below 1e-5
+  (GDAL contouring fails below about 2e-6) or below 8 Float32 steps of the
+  largest value are refused before the run.
 - Extent modes give a rectangle (bounding box, custom) or a polygon (hull,
   buffered hull, boundary). A boundary always clips. With a polygon mode, the
   clip polygon is the intersection.
@@ -250,8 +262,9 @@ strings) and notes (`info`, neutral).
   Chaikin (3 iterations, offset 0.25). Each result is checked with
   `geometry_problems`; the first clean step of `options.smoothing_fallbacks` is
   kept, otherwise the lines stay unsmoothed with a warning. The largest
-  displacement (Hausdorff) is recorded. Above 400,000 vertices the checks are
-  skipped and the metadata says so.
+  displacement (Hausdorff) is recorded. Crossings and validity are checked for
+  every result, however large (about 4 s for 1.7 million vertices); only the
+  displacement is skipped above 400,000 vertices.
 - Smoothing runs **before** clipping, so the clip edge is exact for any boundary.
 - `styling.apply_style(layer, ContourStyle, ...)` sets:
   - a categorized renderer on `is_major` with color, width and pen style per
@@ -268,7 +281,18 @@ strings) and notes (`info`, neutral).
   - `CreateOrOverwriteLayer` otherwise, always under a name made unique first
     against the file's layer list (read via GDAL/OGR, case-insensitive).
 - Rollback deletes a newly created file, or just the new layers in an
-  existing GeoPackage.
+  existing GeoPackage. Each output is registered for rollback *before* it is
+  written, so a write that fails half-way is removed too; names are made unique
+  first, so nothing that existed before the run is touched. Cleanup failures
+  are reported in the error message.
+- **Cancellation boundaries:** before every stage, before and after each
+  GeoPackage layer write, and before the written layers are opened. Up to that
+  point everything is rolled back. Once QGIS has opened the written layers it
+  keeps a connection to the file, so a later Cancel keeps the saved outputs and
+  says so; it is never reported as a cancellation. Temporary outputs are always
+  cancellable. GeoPackage outputs also store the metadata abstract in the
+  GeoPackage's own metadata tables, and the derived-layer marker in the saved
+  style.
 
 ### Metadata: `core/report.py`
 
@@ -302,7 +326,8 @@ strings) and notes (`info`, neutral).
 8. **Never overwrite silently.** Existing GeoPackage layers and files are kept;
    new names are reported.
 9. **Minimal dependencies.** Only what ships with QGIS (PyQGIS, Processing, GDAL/OGR, `qgis.PyQt`).
-10. **Qt 5 and Qt 6 compatible.** Import Qt via `qgis.PyQt` only and use scoped enums.
+10. **Ready for Qt 6, not yet tested on it.** Import Qt via `qgis.PyQt` only and use
+    scoped enums. QGIS 4 (Qt 6) support is future work.
 
 ## Why interpolation is not reimplemented
 

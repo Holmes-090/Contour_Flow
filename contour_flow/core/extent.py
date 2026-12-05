@@ -44,6 +44,16 @@ def boundary_geometry(layer, selected_only, target_crs, transform_context):
     ``makeValid`` (and reported). Raises ``ContourError`` if nothing usable
     remains or the transformation fails.
     """
+    if not layer.crs().isValid():
+        raise ContourError(
+            f"The boundary layer '{layer.name()}' has no known CRS, so it cannot be placed safely over the data. "
+            "Set its CRS (Layer Properties > Source) and try again."
+        )
+    if not target_crs.isValid():
+        raise ContourError(
+            "The input layer has no known CRS, so the boundary cannot be transformed to it. "
+            "Set the input layer's CRS, or remove the boundary."
+        )
     transform = _transform_or_none(layer.crs(), target_crs, transform_context)
     features = layer.getSelectedFeatures() if selected_only else layer.getFeatures()
     geometries, repaired, dropped, warnings = [], 0, 0, []

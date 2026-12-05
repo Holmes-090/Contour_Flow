@@ -21,7 +21,7 @@ All layers use **EPSG:32633** (WGS 84 / UTM zone 33N), a projected CRS in metres
 | `ground_elev` | Ground surface elevation (m) | A broad hill in the centre-east |
 | `bedrock_elev` | Bedrock elevation (m) | Dipping to the north, with a buried channel. **MW-04 has no value** (not drilled to bedrock) |
 | `mp_elev` | Measuring-point (top of casing) elevation (m) | `ground_elev` + 0.6 |
-| `dtw` | Depth to water below the measuring point (m) | `mp_elev` − `gw_elev`. **MW-10 is NULL** (not measured). **MW-12 is 1.8 m too deep**, a deliberate data-entry error for the QA check |
+| `dtw` | Depth to water below the measuring point (m) | `mp_elev` − `gw_elev`. **MW-10 is NULL** (not measured). **MW-12 is 1.8 m too deep**, a deliberate data-entry error to find with the source-point labels |
 | `wl_text` | Groundwater elevation stored as **text** | Like `gw_elev`, some values padded with spaces; **MW-03 is `N/A`**, **MW-08 is `Dry`** |
 
 MW-13 lies **outside** the site boundary on purpose, so you can see the
@@ -112,14 +112,14 @@ Click **Generate Contours**.
 - A **GW Source Values** layer with a label such as `[97.78]` at each of the 13
   wells. The wells' own layer is unchanged.
 - The message gives *General groundwater flow direction: northeast /
-  approximately 59°* and a hydraulic gradient of about 0.005.
+  approximately 59° from grid north*. No dimensionless hydraulic gradient is
+  given (a gray note explains why).
 
 Then tick **Calculate groundwater elevation** (`mp_elev`, `dtw`).
 
-**Expected:** *12 usable groundwater elevations / 1 skipped* (MW-10), and an
-**amber warning** that one well differs strongly from the site-wide trend:
-MW-12, whose depth to water was entered 1.8 m too deep. You can still generate
-contours; they bend around MW-12, labeled `[95.42]`.
+**Expected:** *12 usable groundwater elevations / 1 skipped* (MW-10). The
+contours now bend around MW-12, labeled `[95.42]`: its depth to water was entered
+1.8 m too deep. No automatic check flags this; the label makes it visible.
 
 Finally, untick it and choose the field *wl_text — text field, numeric values
 detected*. **Expected:** *11 usable values / 2 skipped*, with `N/A` and `Dry`

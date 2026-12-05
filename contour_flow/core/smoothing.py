@@ -21,13 +21,16 @@ recorded in the metadata. Smoothing never makes contours more accurate.
 from qgis.core import QgsGeometry, QgsSpatialIndex
 
 from ..utils.qgis_helpers import result_vector_layer, run_algorithm
+from . import ContourCancelled
 
 SMOOTH_ALGORITHM = "native:smoothgeometry"
 SIMPLIFY_ALGORITHM = "native:simplifygeometries"
 DENSIFY_ALGORITHM = "native:densifygeometriesgivenaninterval"
 
-#: Crossings and displacement are checked only below this many vertices (cost).
-CHECK_MAX_VERTICES = 400_000
+#: Displacement (Hausdorff distance, the costly part) is measured only below
+#: this many vertices. Crossings and validity are ALWAYS checked: about 4 s for
+#: 1.7 million vertices on the development machine.
+DISPLACEMENT_MAX_VERTICES = 400_000
 
 
 def simplify_lines(lines, tolerance, context, feedback):
@@ -61,7 +64,7 @@ def max_displacement(smoothed, original):
     if smoothed.featureCount() != original.featureCount():
         return None
     pairs = list(zip(smoothed.getFeatures(), original.getFeatures()))
-    if vertex_count(smoothed) > CHECK_MAX_VERTICES:
+    if vertex_count(smoothed) > DISPLACEMENT_MAX_VERTICES:
         return None
     worst = 0.0
     for new, old in pairs:
@@ -72,14 +75,15 @@ def max_displacement(smoothed, original):
 
 
 def smooth_validated(lines, cell_size, steps, context, feedback):
-    """Scale-aware smoothing with validation. Returns ``(lines, applied, rejected, checked)``.
+    """Scale-aware smoothing with validation. Returns ``(lines, applied, rejected)``.
 
     ``steps`` are ``(iterations, offset, simplify_cells, segment_cells)`` from
     the chosen setting to milder ones. The first result without invalid
     geometries or crossings of different levels is kept. If every step has
     problems, the unsmoothed lines are returned with ``applied = None``.
     ``rejected`` lists ``(step, invalid, crossings)`` for rejected steps.
-    ``checked`` is False when the output is too large to check for crossings.
+    Every result is checked, whatever its size: a smoothed result is never
+    returned unchecked.
     """
     rejected = []
     for step in steps:
@@ -90,13 +94,13 @@ def smooth_validated(lines, cell_size, steps, context, feedback):
         if segment > 0:
             result = densify_lines(result, segment * cell_size, context, feedback)
         result = smooth_lines(result, iterations, offset, context, feedback)
-        if vertex_count(result) > CHECK_MAX_VERTICES:
-            return result, step, rejected, False
         invalid, crossings = geometry_problems(result, feedback=feedback)
+        if feedback is not None and feedback.isCanceled():
+            raise ContourCancelled("Cancelled.")  # an interrupted check proves nothing
         if not invalid and not crossings:
-            return result, step, rejected, True
+            return result, step, rejected
         rejected.append((step, invalid, crossings))
-    return lines, None, rejected, True
+    return lines, None, rejected
 
 
 def geometry_problems(lines, value_field="value", feedback=None):

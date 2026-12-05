@@ -80,6 +80,32 @@ def is_major_level(value, interval, major_every):
     return round(value / interval) % major_every == 0
 
 
+#: Smallest interval GDAL contouring handles reliably. Measured on QGIS
+#: 3.44.15 / GDAL 3.13: 2e-6 and above are correct, 1.5e-6 gives wrong
+#: counts and 5e-7 gives no lines at all. A margin of 5 is kept.
+MIN_INTERVAL = 1e-5
+#: Interpolated surfaces are Float32 (QGIS's interpolation output). An interval
+#: must span at least this many Float32 steps of the largest value.
+FLOAT32_STEPS = 8
+FLOAT32_EPSILON = 2.0 ** -23
+
+
+def precision_problem(vmin, vmax, interval, float32=True):
+    """Return why ``interval`` is below what the processing resolves, or ``None``."""
+    largest = max(abs(vmin), abs(vmax))
+    floor = MIN_INTERVAL
+    if float32 and largest > 0:
+        floor = max(floor, FLOAT32_STEPS * FLOAT32_EPSILON * 2.0 ** math.floor(math.log2(largest)))
+    if interval >= floor:
+        return None
+    reason = (f"values up to {largest:.6g} are stored as 32-bit floats" if floor > MIN_INTERVAL
+              else "GDAL contouring is unreliable below that")
+    return (
+        f"The contour interval {interval:.3g} is below what the processing resolves reliably "
+        f"(at least {floor:.3g}; {reason}). Use a larger interval, or rescale the values (for example other units)."
+    )
+
+
 def interval_problem(vmin, vmax, interval):
     """Return why ``interval`` is unusable for the value range, or ``None``."""
     if not (math.isfinite(interval) and interval > 0):

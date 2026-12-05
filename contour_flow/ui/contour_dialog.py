@@ -48,6 +48,7 @@ from ..core.input_validation import (
     DUPLICATES_STOP,
     FEATURES_ALL,
     FEATURES_SELECTED,
+    TEXT_FIELD_NOTE,
     point_input_problem,
     raster_input_problem,
     value_field_choices,
@@ -66,8 +67,10 @@ from ..utils.qgis_helpers import PLUGIN_NAME, log_message, plugin_version
 #: Shown in the dialog's diagnostics row.
 BUILD_STATUS = "experimental release"
 
-#: Layer signals that trigger re-validation (point and boundary layers).
-WATCHED_LAYER_SIGNALS = ("selectionChanged", "featureAdded", "featuresDeleted")
+#: Layer signals that trigger re-validation (point and boundary layers). Edits
+#: refresh the (debounced) summary too, so its counts and errors stay current.
+WATCHED_LAYER_SIGNALS = ("selectionChanged", "featureAdded", "featuresDeleted", "attributeValueChanged",
+                         "geometryChanged")
 
 #: The summary is refreshed automatically only below these sizes.
 SUMMARY_AUTO_MAX_FEATURES = 100_000
@@ -78,7 +81,7 @@ SUMMARY_DELAY_MS = 600
 MSG_NO_LAYERS = "Add a point layer with a numeric elevation field, or add an elevation raster."
 MSG_NO_POINT_LAYERS = "The project has no point layers. Add one, or switch Source to Raster."
 MSG_NO_RASTER_LAYERS = "The project has no raster layers. Add an elevation raster, or switch Source to Point layer."
-MSG_NO_NUMERIC_FIELDS = "The selected point layer has no numeric fields available for contouring."
+MSG_NO_NUMERIC_FIELDS = "The selected point layer has no numeric or text fields to contour."
 
 #: Text colors per severity on light and on dark window backgrounds.
 SEVERITY_COLORS = {
@@ -243,7 +246,7 @@ class ContourDialog(QDialog, FORM_CLASS):
             (mode, DUPLICATE_LABELS[mode]) for mode in (DUPLICATES_KEEP_FIRST, DUPLICATES_MEAN, DUPLICATES_STOP)
         ])
         _fill(self.boundary_mode_combo, [(opt.BOUNDARY_ALL, "All"), (opt.BOUNDARY_SELECTED, "Selected only")])
-        _fill(self.arrow_scaling_combo, [(gw.ARROWS_UNIFORM, "Uniform"), (gw.ARROWS_SCALED, "Scaled by gradient")])
+        _fill(self.arrow_scaling_combo, [(gw.ARROWS_UNIFORM, "Uniform"), (gw.ARROWS_SCALED, "Scaled by head slope")])
         _fill(self.arrow_support_combo, list(gw.ARROW_SUPPORT_LABELS.items()))
         self.arrow_count_spin.setValue(gw.ARROW_COUNT_DEFAULT)
 
@@ -419,7 +422,9 @@ class ContourDialog(QDialog, FORM_CLASS):
         """Offer numeric and numeric-text fields; keep choices by name where possible."""
         valid = layer if layer is not None and layer.isValid() else None
         choices = value_field_choices(valid)
-        usable = [name for name, _text, _is_text in choices if name.lower() not in ("fid", "ogc_fid", "objectid")]
+        # Preselect only numbers or text that looks numeric; plain text (IDs, names) must be chosen by hand.
+        usable = [name for name, text, is_text in choices
+                  if name.lower() not in ("fid", "ogc_fid", "objectid") and (not is_text or TEXT_FIELD_NOTE in text)]
         combos = (
             ("value", self.value_field_combo, False),
             ("mp", self.mp_combo, False),
@@ -846,6 +851,8 @@ class ContourDialog(QDialog, FORM_CLASS):
         parts += [self._colored(text, msg.INFO, "Note:") for text in msg.with_severity(plan.warnings, msg.INFO)]
         self.summary_label.setText("<br>".join(parts) or "-")
         if plan.errors:
+            # The run would stop with these errors; any change of input enables Generate again.
+            self.generate_button.setEnabled(False)
             self._set_status("Contours cannot be generated yet: see the summary.", msg.ERROR)
         elif warnings:
             self._set_status(f"Ready, with {len(warnings)} warning(s): see the summary.", msg.WARNING)
@@ -929,6 +936,8 @@ class ContourDialog(QDialog, FORM_CLASS):
             self._set_running(False)
             self._on_inputs_changed()
 
+        if feedback.isCanceled():
+            log_message("Cancel came after the outputs were saved; they were kept.", Qgis.MessageLevel.Warning)
         project = QgsProject.instance()
         for layer in ([result.surface_layer] if result.surface_layer is not None else []) + result.extra_layers:
             project.addMapLayer(layer)
@@ -946,7 +955,7 @@ class ContourDialog(QDialog, FORM_CLASS):
                if result.arrow_layer is not None else "")
             + ". "
             + "".join(f"{line}. " for line in result.summary
-                      if line.startswith(("General groundwater flow direction", "Hydraulic gradient")))
+                      if line.startswith("General groundwater flow direction"))
             + "Settings are in Layer Properties > Metadata.",
             level=Qgis.MessageLevel.Success,
             duration=10,

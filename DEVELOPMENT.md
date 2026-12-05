@@ -19,7 +19,7 @@ Checked against the official QGIS release schedule
 | Role | Version | Why |
 |---|---|---|
 | **Recommended development version** | **QGIS 3.44 LTR** | The supported LTR today, what most professional and consultancy users run, and well documented. |
-| **Second test version** | **QGIS 4.x latest** (4.4 once released) | Becomes the next LTR in early 2027. Testing on it from the start avoids a painful port later. |
+| **QGIS 4.x** (Qt 6) | Future work | Not tested yet, and not declared (`qgisMaximumVersion=3.99`). It becomes the LTR in early 2027, so testing on it is the next compatibility task. |
 | **Minimum supported (`qgisMinimumVersion`)** | **3.44** | 3.40 and older are no longer maintained. Supporting them would add test burden for no benefit. |
 | **Maximum declared (`qgisMaximumVersion`)** | **3.99** | QGIS 4 is not claimed until it has been tested. QGIS 4 loads a plugin only if this is 4.0 or higher. |
 
@@ -28,7 +28,7 @@ Notes:
 - The old `supportsQt6=True` metadata flag is **no longer used**. QGIS 4
   compatibility is declared only through `qgisMaximumVersion`
   (<https://plugins.qgis.org/docs/migrate-qgis4>).
-- To run on both QGIS 3.44 (Qt 5) and QGIS 4 (Qt 6), always import Qt through
+- To keep a later QGIS 4 (Qt 6) port small, always import Qt through
   `qgis.PyQt` (e.g. `from qgis.PyQt.QtWidgets import QDialog`), never from
   `PyQt5` or `PyQt6`, and use fully scoped enum names.
 
@@ -36,9 +36,7 @@ Notes:
 
 1. Download from <https://qgis.org/download/>. Choose the **standalone
    installer for the Long Term Release (3.44)**.
-2. Optionally, also install the latest **QGIS 4.x** standalone installer.
-   Each version installs into its own folder, and you can run them one at a time.
-3. Start QGIS 3.44 once and close it. This creates your user profile folder.
+2. Start QGIS 3.44 once and close it. This creates your user profile folder.
 
 ## How QGIS finds plugins
 
@@ -129,7 +127,7 @@ Linux/macOS equivalent: `ln -s /path/to/repo/contour_flow <profile>/python/plugi
 standard tool for this. It unloads your plugin, re-imports its Python
 modules, and loads it again without restarting QGIS. It is still maintained
 (version 0.24, September 2026) and declares support for QGIS 3.0–4.99, so it
-remains appropriate for both target versions.
+is appropriate for QGIS 3.44.
 
 Setup (once per QGIS installation):
 

@@ -31,6 +31,7 @@ from qgis.core import (
     QgsProcessingContext,
     QgsProcessingFeedback,
     QgsProject,
+    QgsProviderRegistry,
     QgsRasterLayer,
 )
 
@@ -60,7 +61,14 @@ from .input_validation import (
 from . import groundwater as gw
 from .flow import FLOW_METHOD, build_flow_arrows
 from .interpolation import build_point_layer, read_point_rows, run_interpolation
-from .intervals import INTERVAL_AUTO, auto_major_every, level_count, resolve_interval
+from .intervals import (
+    INTERVAL_AUTO,
+    MAX_CONTOUR_LEVELS,
+    auto_major_every,
+    level_count,
+    precision_problem,
+    resolve_interval,
+)
 from .messages import info
 from .options import (
     BOUNDARY_ALL,
@@ -72,6 +80,7 @@ from .options import (
     EXTENT_POINTS,
     GW_SOURCE_VALUES_NAME,
     LABEL_LABELS,
+    LABEL_PRECISION_MAX,
     LABELS_MAJOR,
     LABELS_NONE,
     LINE_STYLE_LABELS,
@@ -116,7 +125,7 @@ from .options import (
 from .output import geopackage_layer_names, load_geopackage_layer, remove_written, write_geopackage_layer
 from .report import METADATA_PROPERTY, metadata_json, metadata_text
 from .smoothing import max_displacement, smooth_validated
-from .sources import apply_source_label_style, build_source_values_layer, mark_derived
+from .sources import DERIVED_PROPERTY, apply_source_label_style, build_source_values_layer, mark_derived
 from .styling import apply_arrow_style, apply_style
 
 SOURCE_POINTS = "points"
@@ -219,6 +228,7 @@ class ContourPlan:
     value_stats: object = None  # groundwater.HeadStats of the point values
     identifiers: dict = field(default_factory=dict)  # (x, y) -> source identifier text
     outside_support: float = 0.0  # share of the contoured area outside the points' hull
+    float32: bool = True  # the surface to contour is Float32 (interpolation output always is)
     hull: object = None  # QgsGeometry of the usable points
     boundary: object = None  # boundary union in the processing CRS
     arrow_support: object = None  # QgsGeometry where flow arrows may be drawn
@@ -409,8 +419,6 @@ def _read_values(plan, layer, feedback):
         plan.warnings.extend(gw.head_above_ground(stats.records))
         if r.calculate_head:
             plan.warnings.extend(gw.negative_depth_to_water(stats.records))
-        if not errors:
-            plan.warnings.extend(gw.outlier_warnings(plan.samples.points))
     return errors
 
 
@@ -444,11 +452,18 @@ def _plan_arrow_support(plan, boundary):
         plan.errors.append("The flow-arrow area does not overlap the contoured area.")
         return
     plan.arrow_support = support
-    if plan.crs.isValid() and plan.crs.isGeographic():
+    if not plan.crs.isValid() or plan.crs.isGeographic():
         plan.warnings.append(
-            "Flow arrows in a geographic CRS are only approximate, because degrees of longitude and latitude differ "
-            "in length. Azimuth, gradient and a general direction are not reported; use a projected CRS."
+            "Flow arrows need a known, projected CRS: with an unknown CRS north is not known, and in a geographic "
+            "CRS degrees of longitude and latitude differ in length. The arrows are only approximate, and azimuth, "
+            "gradient and a general direction are not reported."
         )
+    else:
+        plan.warnings.append(info(
+            "No dimensionless hydraulic gradient is reported, because Contour Flow cannot confirm that heads and "
+            "map coordinates use the same length unit. The arrow layer's 'gradient' field is the head change per "
+            "map unit."
+        ))
     outside = fraction_outside(plan.extent, support, plan.hull)
     if outside > OUTSIDE_HULL_WARNING_FRACTION:
         share = share_text(outside)
@@ -484,10 +499,19 @@ def _set_interval(plan):
     if problem:
         plan.errors.append(problem)
         return
+    problem = precision_problem(plan.value_min, plan.value_max, plan.interval, plan.float32)
+    if problem:
+        plan.errors.append(problem)
+        return
     plan.levels = level_count(plan.value_min, plan.value_max, plan.interval)
     plan.major_every = r.major_every or auto_major_every(plan.interval)
     needed = suggested_label_precision(plan.interval)
-    if r.label_mode != LABELS_NONE and r.label_decimals < needed:
+    if r.label_mode != LABELS_NONE and needed > LABEL_PRECISION_MAX:
+        plan.warnings.append(info(
+            f"Labels show at most {LABEL_PRECISION_MAX} decimals, so some neighboring levels of interval "
+            f"{plan.interval:g} will have the same label."
+        ))
+    elif r.label_mode != LABELS_NONE and r.label_decimals < needed:
         plan.warnings.append(
             f"Labels use {r.label_decimals} decimal(s), but interval {plan.interval:g} needs {needed} "
             "to show every level exactly."
@@ -638,6 +662,7 @@ def _plan_raster(plan, project):
         plan.errors.append(problem)
         return
     plan.value_min, plan.value_max = vmin, vmax
+    plan.float32 = layer.dataProvider().dataType(r.raster_band) == Qgis.DataType.Float32
 
     boundary = _boundary(plan, project)
     plan.extent = layer.extent()
@@ -797,13 +822,15 @@ def _arrow_metadata(plan, info):
         ("Arrow length", ("scaled by gradient, up to " if r.arrow_scaling == gw.ARROWS_SCALED else "uniform, ")
          + f"{info['length']:g}"),
         ("Generalized flow direction",
-         f"{direction[2]} (about {direction[0]:.0f} degrees; consistency {direction[1]:.2f}) - a generalized "
-         "interpretation, not the direction everywhere" if direction else
+         f"{direction[2]} (about {direction[0]:.0f} degrees from grid north; consistency {direction[1]:.2f}) - a "
+         "generalized interpretation, not the direction everywhere" if direction else
          "not reported (too few arrows or directions too variable)" if info["planar"] else
-         "not reported (geographic CRS)"),
-        ("Local hydraulic gradient (dimensionless)",
-         f"median {gradient[0]:.3g}, range {gradient[1]:.3g}-{gradient[2]:.3g}; assumes heads and coordinates "
-         "share a length unit; not a velocity or flux" if gradient else "not reported (geographic or unknown CRS)"),
+         "not reported (the CRS is geographic or unknown)"),
+        ("Field 'gradient'",
+         f"head change per {info['unit']} of map distance (median {gradient[0]:.3g}, range {gradient[1]:.3g}-"
+         f"{gradient[2]:.3g}). This is the dimensionless hydraulic gradient only if heads are also in "
+         f"{info['unit']}; not a velocity or flux" if gradient else
+         "empty (the CRS is geographic or unknown, so the map unit is not a known length)"),
     ]
 
 
@@ -846,7 +873,15 @@ def _load_written_layer(memory_layer, path, name, warnings):
     loaded.setLabeling(labeling.clone() if labeling is not None else None)
     loaded.setLabelsEnabled(memory_layer.labelsEnabled())
     loaded.setMetadata(memory_layer.metadata())
-    loaded.setCustomProperty(METADATA_PROPERTY, memory_layer.customProperty(METADATA_PROPERTY))
+    for key in (METADATA_PROPERTY, DERIVED_PROPERTY):  # before saving the style, which stores them
+        if memory_layer.customProperty(key) is not None:
+            loaded.setCustomProperty(key, memory_layer.customProperty(key))
+    try:  # the abstract goes into the GeoPackage's own metadata tables
+        saved, message = QgsProviderRegistry.instance().saveLayerMetadata("ogr", loaded.source(), loaded.metadata())
+        if not saved:
+            warnings.append(f"The metadata could not be stored in the GeoPackage for '{name}': {message}")
+    except Exception as exc:  # noqa: BLE001 - e.g. QgsNotSupportedException; the settings JSON is still stored
+        warnings.append(f"The metadata could not be stored in the GeoPackage for '{name}': {exc}")
     try:  # store the style in the GeoPackage so the layer reopens styled
         if hasattr(loaded, "saveStyleToDatabaseV2"):  # present in 3.44.15; the old call is deprecated
             loaded.saveStyleToDatabaseV2(name, "Contour Flow style", True, "")
@@ -902,9 +937,43 @@ def run_contour_workflow(request, project=None, feedback=None, on_stage=None):
     written = []
     try:
         return _execute(plan, project, feedback, on_stage, written)
-    except Exception:
-        remove_written(written)
+    except Exception as exc:
+        failures = remove_written(written)
+        if failures:
+            note = " Some output written by this run could not be removed: " + "; ".join(failures) + "."
+            if isinstance(exc, ContourCancelled):
+                raise ContourCancelled(f"{exc}{note}") from exc
+            raise ContourError(f"{exc}{note}") from exc
         raise
+
+
+def _surface_range_check(plan, vmin, vmax):
+    """Check the interpolated surface's real range. Raises if it needs too many levels.
+
+    TIN Linear and IDW stay within the data range, but Clough-Tocher can
+    over- and undershoot it, so the level limit checked on the data range at
+    planning time must be checked again on the surface. The surface is never
+    clamped.
+    """
+    r = plan.request
+    method = METHOD_LABELS[r.method]
+    levels = level_count(vmin, vmax, plan.interval)
+    span = plan.value_max - plan.value_min
+    beyond = max(plan.value_min - vmin, vmax - plan.value_max, 0.0)
+    if levels > MAX_CONTOUR_LEVELS:
+        raise ContourError(
+            f"The {method} surface ranges from {vmin:.6g} to {vmax:.6g}, beyond the measured values "
+            f"({plan.value_min:.6g} to {plan.value_max:.6g}): the method overshoots the data. At interval "
+            f"{plan.interval:g} that would be {levels} contour levels (limit {MAX_CONTOUR_LEVELS}). "
+            "Use a larger interval, or TIN Linear or IDW, which do not overshoot."
+        )
+    if beyond > 0.01 * span:
+        return [
+            f"The {method} surface ranges from {vmin:.6g} to {vmax:.6g}, beyond the measured values "
+            f"({plan.value_min:.6g} to {plan.value_max:.6g}). Contours outside the measured range come from "
+            "the method's over- or undershoot, not from data; TIN Linear does not overshoot."
+        ]
+    return []
 
 
 def _surface_nodata(surface):
@@ -926,6 +995,10 @@ def _execute(plan, project, feedback, on_stage, written):
     child = feedback
     context = QgsProcessingContext()
     context.setProject(project)
+
+    def check_cancel():
+        if feedback.isCanceled():
+            raise ContourCancelled("Cancelled.")
 
     def stage(key):
         index = keys.index(key)
@@ -960,6 +1033,7 @@ def _execute(plan, project, feedback, on_stage, written):
                 "The interpolated surface has no usable values in the processing extent "
                 "(TIN only covers the convex hull of the points)."
             )
+        warnings.extend(_surface_range_check(plan, vmin, vmax))
         contour_input, band = surface_path, 1
     else:
         contour_input, band = r.raster_layer, r.raster_band
@@ -982,11 +1056,11 @@ def _execute(plan, project, feedback, on_stage, written):
     if plan.smoothing:
         stage("smooth")
         cell = plan.cell_size or max(r.raster_layer.rasterUnitsPerPixelX(), r.raster_layer.rasterUnitsPerPixelY())
-        lines, applied, rejected, checked = smooth_validated(
+        lines, applied, rejected = smooth_validated(
             lines, cell, smoothing_fallbacks(plan.smoothing), context, child
         )
         smoothed = applied is not None
-        smoothing_items, notes = _smoothing_report(cell, applied, rejected, checked, lines, unsmoothed)
+        smoothing_items, notes = _smoothing_report(cell, applied, rejected, lines, unsmoothed)
         warnings.extend(notes)
     # Clipping comes last, so the edge is exact whatever smoothing did.
     if plan.clip_polygon is not None:
@@ -1037,6 +1111,7 @@ def _execute(plan, project, feedback, on_stage, written):
             target = unique_file_path(r.surface_path)
             if target != r.surface_path:
                 warnings.append(info(f"{r.surface_path} already exists; the surface was saved as {target}."))
+            written.append(("file", target, None))  # registered first: a half-written file is removed too
         if plan.clip_polygon is not None:
             surface_out = mask_surface(
                 surface_path, plan.clip_polygon, plan.crs, _surface_nodata(surface), target, context, child
@@ -1049,8 +1124,6 @@ def _execute(plan, project, feedback, on_stage, written):
             except OSError as exc:
                 raise ContourError(f"Could not write the surface GeoTIFF {target}: {exc}") from exc
             surface_out = target
-        if r.surface_mode == SURFACE_GEOTIFF:
-            written.append(("file", surface_out, None))
 
     # 4. Style, labels and metadata, on the in-memory layers
     stage("style")
@@ -1083,21 +1156,33 @@ def _execute(plan, project, feedback, on_stage, written):
             written.append(("file", path, None))
         names = []
         for layer, name, _kind in outputs:
+            check_cancel()  # before each write; earlier writes of this run are rolled back
             safe = unique_name(name, existing)
             if safe != name:
                 warnings.append(info(
                     f"A layer named '{name}' already exists in {os.path.basename(path)}; saved as '{safe}'."
                 ))
-            write_geopackage_layer(layer, path, safe, project.transformContext())
             if not new_file:
-                written.append(("gpkg_layer", path, safe))
+                written.append(("gpkg_layer", path, safe))  # registered first: a half-written layer is removed too
+            write_geopackage_layer(layer, path, safe, project.transformContext())
             existing.append(safe)
             names.append(safe)
+        check_cancel()  # last point at which every write can still be undone (no file is open yet)
+        # From here on the outputs are committed. Opening them gives QGIS a
+        # connection to the file that it keeps, so they can no longer be
+        # removed reliably (on Windows the file stays locked). A Cancel that
+        # arrives now is reported as too late, not as a cancellation.
         final_layers = []
         for (memory_layer, _name, _kind), safe in zip(outputs, names):
             final_layers.append(_load_written_layer(memory_layer, path, safe, warnings))
+        if feedback.isCanceled():
+            warnings.append(
+                f"Cancel came after the outputs were saved to {os.path.basename(path)}, so they were kept: "
+                + ", ".join(f"'{n}'" for n in names) + "."
+            )
     else:
         final_layers = [layer for layer, _name, _kind in outputs]
+        check_cancel()  # temporary outputs: nothing is committed, so a late Cancel still cancels
     arrow_layer = source_values_layer = None
     for (_layer, _name, kind), final in zip(outputs, final_layers):
         if kind == "arrows":
@@ -1134,7 +1219,7 @@ def _execute(plan, project, feedback, on_stage, written):
     )
 
 
-def _smoothing_report(cell, applied, rejected, checked, smoothed, original):
+def _smoothing_report(cell, applied, rejected, smoothed, original):
     """Metadata items and warnings for smoothing."""
     notes = []
     if applied is None:
@@ -1151,26 +1236,26 @@ def _smoothing_report(cell, applied, rejected, checked, smoothed, original):
          f"{segment * cell:.4g} ({segment:g} cells), Chaikin {iterations} iteration(s), offset {offset:g}"
          + (" (reduced automatically to avoid crossings)" if rejected else "")),
         ("Maximum smoothing displacement", round(shift, 4) if shift is not None else "not measured (large output)"),
-        ("Smoothing validation", "no invalid geometries, no crossings between different levels" if checked
-         else "not checked (large output)"),
+        ("Smoothing validation", "checked: no invalid geometries, no crossings between different levels"),
         ("Smoothing note", "Smoothing changes line geometry for readability only; it does not increase accuracy."),
     ]
     return items, notes
 
 
 def _arrow_summary(info):
-    """Result lines for flow arrows: count, generalized direction, gradient (only when defensible)."""
+    """Result lines for flow arrows: count and, where defensible, a generalized direction.
+
+    No dimensionless hydraulic gradient is reported: the plugin cannot confirm
+    that heads and map coordinates share a length unit.
+    """
     lines = [f"Flow arrows: {info['count']}"]
     direction = info["direction"]
     if direction:
         lines.append(
-            f"General groundwater flow direction: {direction[2]} / approximately {direction[0]:.0f}° "
-            "(generalized interpretation)"
+            f"General groundwater flow direction: {direction[2]} / approximately {direction[0]:.0f}° from grid "
+            "north (generalized interpretation of the hydraulic gradient)"
         )
     elif info["count"]:
-        reason = "directions vary across the site" if info["planar"] else "geographic CRS"
+        reason = "directions vary across the site" if info["planar"] else "the CRS is geographic or unknown"
         lines.append(f"General flow direction: not reported ({reason})")
-    gradient = info["gradient"]
-    if gradient:
-        lines.append(f"Hydraulic gradient: median {gradient[0]:.2g} (range {gradient[1]:.2g}–{gradient[2]:.2g})")
     return lines

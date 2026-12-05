@@ -91,6 +91,14 @@ So contours may stop before the boundary. If you need them to reach it, choose
 beyond your points as extrapolated. A contour that the surface never reaches is
 never stretched to the edge.
 
+**TIN Clough–Tocher** can overshoot: its surface may go above the highest or below
+the lowest measured value. Contour Flow warns when it does, and stops if that
+would create more than 1000 contour levels.
+
+**Very small intervals:** the interval must be at least 0.00001, and large enough
+for the values' 32-bit precision (for example at least 0.01 for values near
+5000). Below that, contouring is not reliable, so Contour Flow stops and says so.
+
 ## Styling
 
 Pick a preset (**Neutral**, **Topographic** or **Groundwater**), then change
@@ -100,11 +108,18 @@ major and minor lines, and the labels' color, size, decimals and halo.
 ![Custom style with minor contours hidden](docs/images/custom_style.png)
 
 - **Show lines: Major / Minor** hides a class of lines without deleting
-  anything. Tick the class in QGIS's layer tree to show it again. Labels follow
-  their own setting (none, major only, all).
-- **Smoothing** rounds corners for readability. The result is checked, so
-  contours of different levels never cross. It does not make contours more
-  accurate, and TIN Linear contours keep some corners on purpose.
+  anything. Labels follow their own setting (none, major only, all).
+  - A hidden class *without* labels can be shown again by ticking it in QGIS's
+    layer tree.
+  - A hidden class that still has labels is drawn with transparent lines, because
+    QGIS only labels lines it draws. Ticking it in the layer tree does not bring
+    the lines back: generate again with the class shown, or raise the symbol's
+    opacity in **Layer Properties ▸ Symbology**. The legend says so.
+- **Smoothing** rounds corners for readability. Every smoothed result is checked
+  for invalid lines and for lines of different levels crossing. If a setting
+  fails, a milder one is tried; if none passes, the unsmoothed lines are kept
+  and a warning says so. Smoothing does not make contours more accurate, and
+  TIN Linear contours keep some corners on purpose.
 
 ## Source-point labels
 
@@ -129,15 +144,21 @@ Groundwater features are options of the same workflow. Use any of them, or none.
 - **Run groundwater QA checks:** warns about wells at one location with
   different values (often nested wells, screens or aquifers), groundwater above
   ground (with an optional ground-elevation field; this can be real artesian
-  conditions), negative depths, and wells far off the site-wide trend. Wells
-  are flagged, not removed.
-- **Generate flow arrows:** adds a **GW Flow Direction** layer. The arrows
-  represent interpreted hydraulic-gradient direction derived from the
-  interpolated groundwater surface. They point from higher to lower groundwater
-  elevation and are drawn within the well network by default. When they agree,
-  the result also gives a *general groundwater flow direction*. This is a
-  generalized interpretation, not measured flow. Use a projected CRS: with
-  latitude/longitude layers, directions and gradients are not reported.
+  conditions) and negative depths to water. Wells are flagged, not removed.
+  These checks cannot tell you whether a value is wrong; reviewing the
+  source-point labels against the contours helps.
+- **Generate flow arrows:** adds a **GW Flow Direction** layer. The arrows show
+  interpreted hydraulic-gradient directions derived from the interpolated head
+  surface: from higher to lower groundwater elevation, within the well network
+  by default. They are not measured groundwater flow, and in anisotropic
+  aquifers the actual flow direction can differ from the gradient direction.
+  When the arrows agree, the result also gives a *general groundwater flow
+  direction* (from grid north), a generalized interpretation.
+  - Directions need a known, projected CRS; otherwise none are reported.
+  - No dimensionless hydraulic gradient is reported, because the plugin cannot
+    confirm that heads and coordinates use the same length unit. The arrow
+    layer's `gradient` field is the head change per map unit (for example per
+    metre or per US survey foot), as its metadata states.
 
 With any of these on, the output layers are named **GW Contours**, and so on.
 The first time you tick one, the Groundwater preset and *Light* smoothing are
@@ -164,9 +185,9 @@ groundwater and ground-surface contours.
    north-east, and a bracketed value at each well. The message gives the general
    flow direction: northeast, about 60°.
 5. Tick **Calculate groundwater elevation** (`mp_elev`, `dtw`). The summary
-   reports 1 skipped well (MW-10 has no depth to water) and an amber warning for
-   MW-12. Its depth to water was deliberately entered 1.8 m too deep; its label
-   `[95.42]` shows why the contours bend there.
+   reports 1 skipped well (MW-10 has no depth to water). The contours now bend
+   around MW-12: its depth to water was deliberately entered 1.8 m too deep, and
+   its label `[95.42]` makes that easy to spot. No automatic check flags it.
 6. Untick it and try the text field `wl_text`: 11 usable values, with `Dry` and
    `N/A` reported and skipped.
 
@@ -176,8 +197,10 @@ groundwater and ground-surface contours.
 
 Contours drawn from points, including groundwater contours and flow arrows, are
 **interpretations**. Between your measurements the plugin can only interpolate
-what the data suggests, and beyond them IDW extrapolates. Smoothing makes lines
-easier to read, not more accurate. Results should be reviewed by an appropriately qualified person before being used for
+what the data suggests; being inside the well network does not mean the
+subsurface is known there. Beyond the wells, IDW extrapolates. A clip polygon
+only cuts the map; it is not a hydraulic boundary. Smoothing makes lines easier
+to read, not more accurate. Results should be reviewed by an appropriately qualified person before being used for
 technical or professional decisions.
 
 ## Requirements

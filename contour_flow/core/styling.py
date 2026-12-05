@@ -37,13 +37,15 @@ def _category(value, symbol, label, visible, labelled):
     A hidden class is an unticked category, so the user can tick it again in
     the layer tree. QGIS does not label features that the renderer skips, so
     when a hidden class must still be labelled its symbol is made transparent
-    instead. Features are never removed either way.
+    instead. Ticking such a class in the layer tree does not bring the lines
+    back (the symbol stays transparent); the legend says so. Features are
+    never removed either way.
     """
     if visible:
         return QgsRendererCategory(value, symbol, label)
     if labelled:
         symbol.setOpacity(0.0)
-        return QgsRendererCategory(value, symbol, f"{label} (lines hidden, labels shown)")
+        return QgsRendererCategory(value, symbol, f"{label}: lines transparent so labels show (raise opacity to show)")
     return QgsRendererCategory(value, symbol, label, False)
 
 

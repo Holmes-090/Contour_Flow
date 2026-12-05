@@ -11,9 +11,13 @@ Method (deterministic, documented in the layer metadata):
    smooths the direction over that scale.
 3. Flow direction is -grad(h): the direction of steepest *decrease* of
    hydraulic head. Azimuth is clockwise from grid north.
-   In a geographic CRS a degree of longitude and a degree of latitude have
-   different lengths, so azimuth, gradient and a generalized direction would
-   be wrong: they are left empty. A gradient also needs a known CRS.
+   Azimuths need a known, projected CRS (grid north). In a geographic CRS a
+   degree of longitude and a degree of latitude differ in length, and with an
+   unknown CRS "north" is not known: azimuth and direction are left empty.
+   The ``gradient`` field is the head change per map unit (e.g. head units
+   per metre). It equals the dimensionless hydraulic gradient only when heads
+   use the same length unit, which the plugin cannot confirm, so no
+   dimensionless gradient is reported.
 4. A seed gets an arrow only if all four samples have values (i.e. the
    surface is supported there) and the arrow lies inside the support area.
 
@@ -23,7 +27,7 @@ measured flow; no velocities or fluxes are computed.
 
 import math
 
-from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+from qgis.core import Qgis, QgsFeature, QgsGeometry, QgsPointXY, QgsUnitTypes, QgsVectorLayer
 
 from . import groundwater as gw
 
@@ -75,8 +79,9 @@ def build_flow_arrows(surface_layer, support, crs, cell_size, target_count, scal
         "LineString?field=azimuth:double&field=gradient:double&field=head:double&index=yes", name, "memory"
     )
     layer.setCrs(crs)
-    planar = not (crs.isValid() and crs.isGeographic())  # azimuths mean something
-    metric = crs.isValid() and planar  # gradients mean something
+    planar = crs.isValid() and not crs.isGeographic()  # grid north is known
+    unit = QgsUnitTypes.toString(crs.mapUnits()) if planar else ""
+    metric = planar and QgsUnitTypes.unitType(crs.mapUnits()) == Qgis.DistanceUnitType.Standard
     features, kept = [], []
     for (x, y, azimuth, magnitude, head), length in zip(arrows, lengths):
         (x0, y0), (x1, y1) = gw.arrow_segment(x, y, azimuth, length)
@@ -96,7 +101,8 @@ def build_flow_arrows(surface_layer, support, crs, cell_size, target_count, scal
         "step": step,
         "length": base_length,
         "planar": planar,
+        "unit": unit if metric else "",
         "direction": gw.generalized_direction([a for a, _m in kept]) if planar else None,
-        "gradient": gw.gradient_summary([m for _a, m in kept]) if metric else None,
+        "gradient": gw.gradient_summary([m for _a, m in kept]) if metric else None,  # head units per map unit
     }
     return layer, info

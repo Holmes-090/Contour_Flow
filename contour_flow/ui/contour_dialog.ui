@@ -416,7 +416,7 @@
              <item row="0" column="1">
               <widget class="QgsMapLayerComboBox" name="boundary_layer_combo">
                <property name="toolTip">
-                <string>Optional. Contours are clipped exactly to this polygon layer. Any CRS. Clipping only cuts contours off; the interpolation extent decides how far they reach.</string>
+                <string>Optional. Contours are clipped exactly to this polygon layer, which needs a known CRS. It only cuts the map; it is not a hydraulic boundary. Clipping only cuts contours off; the interpolation extent decides how far they reach.</string>
                </property>
               </widget>
              </item>
@@ -994,7 +994,7 @@
              <string>Run groundwater QA checks</string>
             </property>
             <property name="toolTip">
-             <string>Nested wells, groundwater above ground, negative depth to water, and wells far off the site-wide trend. Wells are flagged, never removed.</string>
+             <string>Wells at one location with different values (nested wells, screens, aquifers), groundwater above ground and negative depth to water. Wells are flagged, never removed.</string>
             </property>
            </widget>
           </item>
@@ -1036,7 +1036,7 @@
              <string>Generate flow arrows</string>
             </property>
             <property name="toolTip">
-             <string>Adds a 'GW Flow Direction' line layer: arrows in the direction of decreasing groundwater elevation, derived from the interpolated surface. Drawn only where wells support the surface.</string>
+             <string>Adds a 'GW Flow Direction' line layer: interpreted hydraulic-gradient directions (downhill on the interpolated head surface), not measured flow. Drawn only where wells support the surface.</string>
             </property>
            </widget>
           </item>
@@ -1383,7 +1383,7 @@
              <item row="1" column="1">
               <widget class="QComboBox" name="arrow_scaling_combo">
                <property name="toolTip">
-                <string>Uniform: all arrows the same length. Scaled: longer where the hydraulic gradient is steeper (50-100 % of the arrow size).</string>
+                <string>Uniform: all arrows the same length. Scaled: longer where the head surface is steeper (50-100 % of the arrow size).</string>
                </property>
               </widget>
              </item>

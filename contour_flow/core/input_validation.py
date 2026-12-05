@@ -279,15 +279,19 @@ def raster_range_problem(vmin, vmax, valid_cells, band=1):
 #: Features read to decide whether a text field holds numeric values.
 TEXT_FIELD_SAMPLE = 500
 TEXT_FIELD_NOTE = "text field, numeric values detected"
+#: QVariant::String / QMetaType::QString (the same id in Qt 5 and Qt 6).
+STRING_TYPE = 10
 
 
 def value_field_choices(layer, sample_size=TEXT_FIELD_SAMPLE):
     """Fields that can hold values to contour: ``[(name, label, is_text)]``.
 
-    Numeric fields are offered as they are. Text fields are offered when most
-    of their non-empty values (in the first ``sample_size`` features) convert
-    to numbers, labelled e.g. ``"WL - text field, numeric values detected"``.
-    The layer is only read.
+    Numeric fields come first, as they are. Every text field is offered too:
+    those whose first ``sample_size`` non-empty values are mostly numbers are
+    labelled e.g. ``"WL - text field, numeric values detected"`` and listed
+    next, the others ``"name - text field"`` last. The sample only decides the
+    label and order; the run checks the values it actually uses. The layer is
+    only read.
     """
     from .groundwater import looks_numeric  # plain Python module
 
@@ -302,17 +306,23 @@ def value_field_choices(layer, sample_size=TEXT_FIELD_SAMPLE):
                 break
             for i in samples:
                 samples[i].append(feature.attribute(i))
-    choices = []
+    numbers, numeric_text, other_text = [], [], []
     for i in range(fields.count()):
         name = fields.at(i).name()
         if numeric[i]:
-            choices.append((name, name, False))
+            numbers.append((name, name, False))
             continue
+        field_type = getattr(fields.at(i), "type", None)
+        if field_type is not None and int(field_type()) != STRING_TYPE:
+            continue  # dates, booleans, binary...: not text
         values = samples[i]
-        texts_only = all(isinstance(v, str) for v in values if v is not None and not _is_null(v))
-        if texts_only and looks_numeric(values):
-            choices.append((name, f"{name} — {TEXT_FIELD_NOTE}", True))
-    return choices
+        if not all(isinstance(v, str) for v in values if v is not None and not _is_null(v)):
+            continue
+        if looks_numeric(values):
+            numeric_text.append((name, f"{name} — {TEXT_FIELD_NOTE}", True))
+        else:
+            other_text.append((name, f"{name} — text field", True))
+    return numbers + numeric_text + other_text
 
 
 def _is_null(value):

@@ -173,6 +173,27 @@ class MajorAndLabelTests(unittest.TestCase):
             self.assertEqual(o.halo_color(dark), "#ffffff")
 
 
+class PrecisionTests(unittest.TestCase):
+    """Audit F10: refuse intervals the processing cannot resolve, instead of returning no lines."""
+
+    def test_absolute_floor(self):
+        from contour_flow.core.intervals import MIN_INTERVAL, precision_problem
+
+        self.assertIsNone(precision_problem(0, 1e-4, MIN_INTERVAL))
+        self.assertIsNotNone(precision_problem(0, 4e-6, 5e-7))
+        self.assertIn("below what the processing resolves", precision_problem(0, 4e-6, 5e-7))
+
+    def test_float32_floor_scales_with_the_values(self):
+        from contour_flow.core.intervals import precision_problem
+
+        self.assertIsNone(precision_problem(295, 305, 0.001))  # ordinary groundwater heads
+        self.assertIsNone(precision_problem(4990, 5010, 0.01))
+        self.assertIsNotNone(precision_problem(4990, 5010, 0.001))  # GDAL gave 9 of 10 lines here
+        self.assertIsNone(precision_problem(4990, 5010, 0.001, float32=False))
+        self.assertIsNotNone(precision_problem(-100005, -99995, 0.01))  # negative values count by size
+        self.assertIn("32-bit", precision_problem(1e5, 1e5 + 1, 0.01))
+
+
 class SourceLabelTests(unittest.TestCase):
     def test_bracket_expression_and_decimals(self):
         self.assertEqual(o.source_label_expression(2),

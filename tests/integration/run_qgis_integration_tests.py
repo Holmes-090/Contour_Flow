@@ -440,7 +440,7 @@ def t_smoothing(ctx):
         check(meta["Smoothing"].startswith(label) and meta["Smoothed geometry"] is True, f"metadata {meta['Smoothing']}")
         check(meta["Maximum smoothing displacement"] <= 3 * meta["Cell size"],
               f"displacement {meta['Maximum smoothing displacement']} for cell {meta['Cell size']}")
-        check(meta["Smoothing validation"].startswith("no invalid"), f"validation {meta['Smoothing validation']}")
+        check(meta["Smoothing validation"].startswith("checked: no invalid"), f"validation {meta['Smoothing validation']}")
         meta_u = dict(json.loads(unsmoothed.customProperty("contour_flow/metadata"))["settings"])
         check(meta_u["Smoothed geometry"] is False, "unsmoothed copy marked as smoothed")
         ctx.note(f"{mode}: {n_u} -> {n_s} vertices, values unchanged")
@@ -765,14 +765,14 @@ def t_dialog_ui(ctx):
     dialog.cleanup()
     dialog.deleteLater()
 
-    ctx.stage = "point layer without numeric fields"
-    text_only = QgsVectorLayer("Point?crs=EPSG:32633&field=name:string", "text only", "memory")
-    project.addMapLayer(text_only)
+    ctx.stage = "point layer without numeric or text fields"
+    no_fields = QgsVectorLayer("Point?crs=EPSG:32633&field=when:date", "dates only", "memory")
+    project.addMapLayer(no_fields)
     dialog = cd.ContourDialog()
     dialog.point_mode_radio.setChecked(True)
-    dialog.point_layer_combo.setLayer(text_only)
-    check(dialog.validation_label.text() == cd.MSG_NO_NUMERIC_FIELDS, f"no-numeric message: {dialog.validation_label.text()}")
-    project.removeMapLayer(text_only.id())
+    dialog.point_layer_combo.setLayer(no_fields)
+    check(dialog.validation_label.text() == cd.MSG_NO_NUMERIC_FIELDS, f"no-fields message: {dialog.validation_label.text()}")
+    project.removeMapLayer(no_fields.id())
 
     ctx.stage = "points: default view and dependent controls"
     points = vector(ctx.sources["points"], "points")
@@ -895,10 +895,9 @@ def t_sample_data(ctx):
                                  mp_field="mp_elev", dtw_field="dtw", ground_field="ground_elev"))
     stats = plan.value_stats
     check((stats.usable, stats.null) == (12, 1), f"sample calculated: usable/null {stats.usable}/{stats.null}")
-    mw12 = next(f.geometry().asPoint() for f in wells.getFeatures() if f["well_id"] == "MW-12")
-    outliers = [w for w in plan.warnings if is_warning(w) and "trend" in w]
-    check(len(outliers) == 1 and f"({mw12.x():.10g}, {mw12.y():.10g})" in outliers[0],
-          f"sample calculated: MW-12 not flagged alone: {plan.warnings}")
+    check(not any("trend" in w for w in plan.warnings), f"sample calculated: off-trend check is removed: {plan.warnings}")
+    mw12 = [q[2] for q in plan.samples.points if abs(q[2] - 95.42) < 0.005]
+    check(len(mw12) == 1, "MW-12's calculated value (95.42) is not among the values used")
     plan = plan_contours(request(point_layer=wells, value_field="wl_text"))
     check((plan.value_stats.usable, plan.value_stats.non_numeric) == (11, 2), "sample wl_text: 11 usable, 2 text")
     results["groundwater options"] = (result.interval, len(set(values(result.contour_layer))),
@@ -1097,7 +1096,8 @@ def t_gw_existing(ctx):
     arrows = check_arrows(ctx, result, gw_hull(ctx), "hull")
     text = "\n".join(result.summary)
     check("General groundwater flow direction: southeast / approximately 135" in text, f"summary:\n{text}")
-    check("Hydraulic gradient: median 0.014" in text, f"gradient summary:\n{text}")
+    check("Hydraulic gradient" not in text and "approximately 135° from grid north" in text, f"summary:\n{text}")
+    check(any("No dimensionless hydraulic gradient" in w and not is_warning(w) for w in result.warnings), "gradient note")
     check("velocity" not in text.lower() and "darcy" not in text.lower(), "summary reports velocity/flux")
 
     ctx.stage = "metadata"
@@ -1150,7 +1150,7 @@ def t_gw_text(ctx):
     choices = {name: (text, is_text) for name, text, is_text in value_field_choices(gw_layer(ctx))}
     check("wl_text" in choices and choices["wl_text"][1] and TEXT_FIELD_NOTE in choices["wl_text"][0],
           f"wl_text not offered as numeric text: {choices}")
-    check("well_id" not in choices, "well_id offered as a groundwater field")
+    check(choices.get("well_id") == ("well_id — text field", True), f"well_id: {choices.get('well_id')}")
     check(choices.get("head") == ("head", False), f"head choice {choices.get('head')}")
 
     ctx.stage = "plan"
@@ -1201,12 +1201,12 @@ def t_gw_qa(ctx):
     joined = "\n".join(important)
     check("nested wells" in joined, f"duplicate/nested-well warning missing:\n{joined}")
     check("above" in joined and "artesian" in joined, f"head-above-ground warning missing:\n{joined}")
-    check("trend" in joined.lower(), f"outlier warning missing:\n{joined}")
+    check("trend" not in joined.lower(), f"the removed off-trend check still runs:\n{joined}")
     layer = gw_layer(ctx, "gw_qa_wells")
     fids = {f["well_id"]: f.id() for f in layer.getFeatures()}
     check(f"feature {fids[f'MW-{GW_ABOVE_GROUND_WELL}']}" in joined, "head-above-ground warning names the wrong well")
-    ctx.note(f"{len(important)} warnings (nested MW-{GW_NESTED_WELL}, above ground "
-             f"MW-{GW_ABOVE_GROUND_WELL}, off-trend MW-{GW_OUTLIER_WELL}); run still allowed")
+    ctx.note(f"{len(important)} warnings (nested MW-{GW_NESTED_WELL}, above ground MW-{GW_ABOVE_GROUND_WELL}; "
+             f"off-trend MW-{GW_OUTLIER_WELL} deliberately not flagged); run still allowed")
 
     ctx.stage = "fewer than 3 wells"
     layer = gw_layer(ctx)
@@ -1332,7 +1332,7 @@ def t_unified_generic(ctx):
     check("Interpretation note" not in meta and meta.get("Source field") == "head", f"metadata {meta}")
 
     ctx.stage = "options are independent"
-    for options, expect_arrows, expect_trend in (
+    for options, expect_arrows, expect_nested in (
         (dict(flow_arrows=True), True, False),
         (dict(groundwater_qa=True), False, True),
         (dict(calculate_head=True, mp_field="mp_elev", dtw_field="dtw"), False, False),
@@ -1340,7 +1340,7 @@ def t_unified_generic(ctx):
         result = run(request(point_layer=gw_layer(ctx, "gw_qa_wells"), value_field="head", **options))
         check(result.contour_layer.name() == "GW Contours", f"{options}: {result.contour_layer.name()}")
         check((result.arrow_layer is not None) == expect_arrows, f"{options}: arrows")
-        check(any("trend" in w for w in result.warnings) == expect_trend, f"{options}: {result.warnings}")
+        check(any("nested wells" in w for w in result.warnings) == expect_nested, f"{options}: {result.warnings}")
     ctx.note("no mode in the request; calculation, QA and arrows each work alone; generic runs stay generic")
 
 
@@ -1361,7 +1361,6 @@ def t_severity(ctx):
     multi = vector(ctx.sources["boundary_multi"], "boundary_multi")
     qa = gw_request(ctx, "gw_qa_wells", ground_field="ground")
     for label, req, fragment, severity in (
-        ("off-trend well", qa, "trend", msg.WARNING),
         ("head above ground", qa, "artesian", msg.WARNING),
         ("nested wells", qa, "nested wells", msg.WARNING),
         ("IDW extrapolation", gw_request(ctx, **big), "extrapolates", msg.WARNING),
@@ -1411,7 +1410,9 @@ def t_severity(ctx):
     dialog._refresh_summary()
     check(red in dialog.summary_label.text() and "Error:" in dialog.summary_label.text(), dialog.summary_label.text())
     check(red in dialog.validation_label.styleSheet(), "status of a blocked run is not red")
+    check(not dialog.generate_button.isEnabled(), "Generate enabled although the plan is blocked")
     dialog.message_bar.clearWidgets()
+    dialog.generate_button.setEnabled(True)  # as if the data changed after the summary: the run itself fails
     dialog.generate_button.click()
     levels = [item.level() for item in dialog.message_bar.items()]
     check(levels == [Qgis.MessageLevel.Critical], f"failed run message levels {levels}")
@@ -1860,6 +1861,433 @@ def t_unified_dialog(ctx):
     dialog.deleteLater()
     project.removeAllMapLayers()
     ctx.note("one workflow; groundwater defaults apply and restore; user choices kept; Custom style; three layers generated")
+
+
+# --------------------------------------------- independent audit (Codex) regressions
+
+
+def synthetic(name, rows, crs="EPSG:32633", ftype="double"):
+    """Point layer with field ``v`` from ``(x, y, v)`` rows."""
+    from qgis.core import QgsCoordinateReferenceSystem, QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+
+    layer = QgsVectorLayer(f"Point?crs=EPSG:32633&field=v:{ftype}", name, "memory")
+    layer.setCrs(QgsCoordinateReferenceSystem(crs) if crs else QgsCoordinateReferenceSystem())
+    features = []
+    for x, y, v in rows:
+        feature = QgsFeature(layer.fields())
+        feature.setAttributes([v])
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
+        features.append(feature)
+    layer.dataProvider().addFeatures(features)
+    layer.updateExtents()
+    return layer
+
+
+def wavy(n=60, base=100.5, amplitude=0.48, seed=7, size=500.0):
+    """Scattered points on a strongly curved surface: Clough-Tocher overshoots it."""
+    import random
+
+    rng = random.Random(seed)
+    rows = []
+    for _ in range(n):
+        x, y = rng.uniform(0, size), rng.uniform(0, size)
+        rows.append((500000 + x, 5000000 + y, round(base + amplitude * math.sin(x / 23.0) * math.cos(y / 19.0), 4)))
+    return rows
+
+
+@test("Audit F01: smoothing is always validated, however large")
+def t_audit_smoothing(ctx):
+    import random
+
+    from contour_flow.core import smoothing as sm
+
+    ctx.stage = "the size threshold is gone"
+    check(not hasattr(sm, "CHECK_MAX_VERTICES"), "an unchecked large-output path still exists")
+    rng = random.Random(7)
+    rows = []
+    for _ in range(400):
+        x, y = rng.uniform(0, 3000), rng.uniform(0, 3000)
+        rows.append((500000 + x, 5000000 + y, 100 + 20 * math.sin(x / 140) * math.cos(y / 170) + rng.gauss(0, 0.4)))
+    layer = synthetic("noisy", rows)
+    req = dict(point_layer=layer, value_field="v", method="idw", interval_mode="fixed", fixed_interval=0.25, cell_size=2.0)
+    ctx.stage = "large noisy output (the audit's case: crossings above 400,000 vertices)"
+    result = run(request(smoothing_mode="light", keep_unsmoothed=True, **req))
+    contours = result.contour_layer
+    unsmoothed = result.extra_layers[0] if result.extra_layers else contours
+    n = sm.vertex_count(unsmoothed)
+    check(n > 400_000, f"fixture too small to cover the old threshold: {n} vertices")
+    invalid, crossings = sm.geometry_problems(contours)
+    meta = metadata_dict(contours)
+    check(invalid == 0 and crossings == 0, f"{crossings} crossings / {invalid} invalid in the returned contours ({meta})")
+    applied = str(meta.get("Smoothing applied"))
+    validation = str(meta.get("Smoothing validation", ""))
+    check(applied.startswith("none") or validation.startswith("checked"), f"{applied} / {validation}")
+    if applied.startswith("none"):
+        check(any("Smoothing was skipped" in w and is_warning(w) for w in result.warnings), result.warnings)
+    ctx.note(f"{n} vertices; result: {applied[:60]}; 0 crossings, 0 invalid")
+
+    ctx.stage = "a crossing result is never returned"
+    from qgis.core import QgsFeature, QgsGeometry, QgsProcessingContext, QgsProcessingFeedback, QgsVectorLayer
+
+    zig = QgsVectorLayer("LineString?crs=EPSG:32633&field=value:double", "z", "memory")
+    for value, wkt in ((1.0, "LINESTRING(0 0, 50 40, 100 0)"), (2.0, "LINESTRING(40 25, 50 33, 60 25)")):
+        feature = QgsFeature(zig.fields())
+        feature.setAttributes([value])
+        feature.setGeometry(QgsGeometry.fromWkt(wkt))
+        zig.dataProvider().addFeature(feature)
+    lines, applied, rejected = sm.smooth_validated(zig, 1.0, [(3, 0.25, 0.0, 0.0)], QgsProcessingContext(),
+                                                   QgsProcessingFeedback())
+    check(applied is None and lines is zig and rejected[0][2] >= 1, f"{applied} {rejected}")
+
+
+@test("Audit F02: Clough-Tocher overshoot is checked on the real surface")
+def t_audit_overshoot(ctx):
+    from contour_flow.core import ContourError
+    from contour_flow.core.workflow import plan_contours
+
+    cases = (("positive", 100.5, 0.48, 0.001), ("negative", -50.0, 0.48, 0.001), ("crossing zero", 0.0, 0.48, 0.001),
+             ("small range", 10.0, 0.005, 0.000012), ("groundwater range", 300.0, 4.0, 0.01))
+    for label, base, amplitude, fine in cases:
+        ctx.stage = label
+        layer = synthetic(label, wavy(base=base, amplitude=amplitude))
+        req = dict(point_layer=layer, value_field="v", method="tin_clough_tocher", interval_mode="fixed")
+        plan = plan_contours(request(fixed_interval=fine, **req))
+        check(plan.ok and plan.levels <= 1000, f"{label}: planning should pass ({plan.levels} levels, {plan.errors})")
+        try:
+            run(request(fixed_interval=fine, **req))
+            raise Check(f"{label}: the surface needs more than 1000 levels but the run went ahead")
+        except ContourError as exc:
+            text = str(exc)
+            check("overshoots" in text and "limit 1000" in text, f"{label}: {text}")
+        coarse = (plan.value_max - plan.value_min) / 8
+        result = run(request(fixed_interval=float(f"{coarse:.2g}"), surface_mode="temporary", **req))
+        check(any(is_warning(w) and "beyond the measured values" in w for w in result.warnings),
+              f"{label}: no overshoot warning: {result.warnings}")
+        linear = run(request(fixed_interval=float(f"{coarse:.2g}"), **dict(req, method="tin_linear")))
+        check(not any("beyond the measured values" in w for w in linear.warnings), f"{label}: TIN Linear flagged")
+    ctx.note("5 value ranges: stops above 1000 surface levels; warns about overshoot; TIN Linear never flagged")
+
+
+@test("Audit F03: no compass direction or dimensionless gradient without a known projected CRS")
+def t_audit_units(ctx):
+    from qgis.core import NULL
+
+    rows = [(1000 + 300 * i, 1000 + 300 * j, 100 - 0.01 * 300 * i) for i in range(5) for j in range(5)]
+    ctx.stage = "projected CRS in US survey feet"
+    result = run(request(point_layer=synthetic("feet", rows, crs="EPSG:2240"), value_field="v", flow_arrows=True))
+    text = " ".join(result.summary)
+    check("Hydraulic gradient" not in text, f"dimensionless gradient claimed: {text}")
+    check("east / approximately 90° from grid north" in text, f"direction missing: {text}")
+    meta = metadata_dict(result.arrow_layer)["Field 'gradient'"]
+    check("feet (US survey)" in meta and "only if heads are also in" in meta, meta)
+    check(any("No dimensionless hydraulic gradient" in w for w in result.warnings), result.warnings)
+    ctx.stage = "unknown CRS"
+    result = run(request(point_layer=synthetic("nocrs", rows, crs=None), value_field="v", flow_arrows=True))
+    rows_out = [(f["azimuth"], f["gradient"]) for f in result.arrow_layer.getFeatures()]
+    check(rows_out and all(a == NULL and g == NULL for a, g in rows_out), f"azimuths/gradients {rows_out[:2]}")
+    check(not any("General groundwater flow direction" in s for s in result.summary), f"{result.summary}")
+    check(any(is_warning(w) and "known, projected CRS" in w for w in result.warnings), result.warnings)
+
+
+@test("Audit F04: text fields are selectable; the values used are the ones checked")
+def t_audit_text(ctx):
+    from qgis.core import QgsProject
+
+    from contour_flow.core.input_validation import value_field_choices
+    from contour_flow.ui import contour_dialog as cd
+
+    rows = [(500000 + i % 40 * 10, 5000000 + i // 40 * 10, "" if i % 2 else "N/A") for i in range(500)]
+    rows += [(501000, 5000000, "101.5"), (501100, 5000050, " 102.5 "), (501050, 5000120, "1.0325e2"),
+             (501070, 5000060, "1_000"), (501020, 5000030, "102,5")]
+    layer = synthetic("late numbers", rows, ftype="string")
+    check([n for n, _t, _x in value_field_choices(layer)] == ["v"], "text field not offered")
+    project = QgsProject.instance()
+    project.removeAllMapLayers()
+    project.addMapLayer(layer)
+    dialog = cd.ContourDialog()
+    check(dialog.value_field_combo.findData("v") >= 0, "the dialog does not offer the field")
+    layer.selectByIds([f.id() for f in layer.getFeatures()][-5:])
+    from contour_flow.core.workflow import plan_contours
+
+    plan = plan_contours(request(point_layer=layer, value_field="v", selected_only=True))
+    used = sorted(q[2] for q in plan.samples.points)
+    check(plan.ok and used == [101.5, 102.5, 103.25], f"used {used}: '1_000' and '102,5' must be skipped")
+    check(plan.value_stats.non_numeric == 2, f"{plan.value_stats.non_numeric} skipped as text")
+    dialog.cleanup()
+    dialog.deleteLater()
+    project.removeAllMapLayers()
+
+
+def _sample_wells():
+    return vector(os.path.join(REPO, "sample_data", "contour_flow_sample.gpkg") + "|layername=sample_wells", "w")
+
+
+@test("Audit F05: half-written outputs are removed; existing content is kept")
+def t_audit_rollback(ctx):
+    import contour_flow.core.workflow as W
+    from contour_flow.core import ContourError
+    from contour_flow.core.output import geopackage_layer_names
+
+    gpkg = os.path.join(ctx.output, "existing.gpkg")
+    shutil.copyfile(os.path.join(REPO, "sample_data", "contour_flow_sample.gpkg"), gpkg)
+    before = sorted(geopackage_layer_names(gpkg))
+    original = W.write_geopackage_layer
+    calls = []
+
+    def write_then_fail(layer, path, name, context=None):
+        original(layer, path, name, context)  # the layer now exists...
+        calls.append(name)
+        if len(calls) == 2:
+            raise ContourError("injected failure after creating the layer")  # ...and the write "fails"
+    W.write_geopackage_layer = write_then_fail
+    try:
+        expect_error(ctx, request(point_layer=_sample_wells(), value_field="gw_elev", flow_arrows=True,
+                                  output_mode="geopackage", geopackage_path=gpkg), "injected failure")
+    finally:
+        W.write_geopackage_layer = original
+    check(sorted(geopackage_layer_names(gpkg)) == before, f"left behind: {set(geopackage_layer_names(gpkg)) - set(before)}")
+    check(_sample_wells().featureCount() == 13, "existing content damaged")
+    ctx.stage = "GeoTIFF"
+    tif = os.path.join(ctx.output, "half.tif")
+    with open(os.path.join(ctx.output, "keep.tif"), "wb") as handle:
+        handle.write(b"existing user file")
+    original_mask = W.mask_surface
+
+    def mask_then_fail(*args, **kwargs):
+        original_mask(*args, **kwargs)
+        raise ContourError("injected failure after writing the GeoTIFF")
+    W.mask_surface = mask_then_fail
+    site = vector(os.path.join(REPO, "sample_data", "contour_flow_sample.gpkg") + "|layername=site_boundary", "s")
+    try:
+        expect_error(ctx, request(point_layer=_sample_wells(), value_field="gw_elev", boundary_layer=site,
+                                  surface_mode="geotiff", surface_path=tif), "injected failure")
+        expect_error(ctx, request(point_layer=_sample_wells(), value_field="gw_elev", boundary_layer=site,
+                                  surface_mode="geotiff", surface_path=os.path.join(ctx.output, "keep.tif")),
+                     "injected failure")
+    finally:
+        W.mask_surface = original_mask
+    check(not os.path.exists(tif) and not os.path.exists(os.path.join(ctx.output, "keep_2.tif")), "GeoTIFF left behind")
+    with open(os.path.join(ctx.output, "keep.tif"), "rb") as handle:
+        check(handle.read() == b"existing user file", "a pre-existing file was touched")
+    ctx.stage = "cleanup failures are reported"
+    import contour_flow.core.output as O
+    original_remove = O.os.remove
+
+    def locked(path):
+        raise PermissionError("locked (simulated)")
+    W.mask_surface = mask_then_fail
+    O.os.remove = locked
+    try:
+        message = expect_error(ctx, request(point_layer=_sample_wells(), value_field="gw_elev", boundary_layer=site,
+                                            surface_mode="geotiff", surface_path=tif), "could not be removed")
+    finally:
+        W.mask_surface = original_mask
+        O.os.remove = original_remove
+    check("half.tif" in message, message)
+    os.remove(tif)
+    ctx.note("existing GeoPackage unchanged; half-written GeoTIFF removed; user file untouched; failed cleanup reported")
+
+
+@test("Audit F06: cancellation while writing never ends in success")
+def t_audit_cancel(ctx):
+    from qgis.core import QgsProcessingFeedback
+
+    import contour_flow.core.workflow as W
+    from contour_flow.core import ContourCancelled
+    from contour_flow.core.output import geopackage_layer_names
+
+    def attempt(gpkg, when):
+        feedback = QgsProcessingFeedback()
+        original_write, original_load = W.write_geopackage_layer, W.load_geopackage_layer
+        written = []
+
+        def write(layer, path, name, context=None):
+            original_write(layer, path, name, context)
+            written.append(name)
+            if when == "mid-write" and len(written) == 1:
+                feedback.cancel()
+            if when == "after-writes" and len(written) == 3:
+                feedback.cancel()
+
+        def load(path, name):
+            layer = original_load(path, name)
+            if when == "while-loading":
+                feedback.cancel()
+            return layer
+        W.write_geopackage_layer, W.load_geopackage_layer = write, load
+        try:
+            result = run(request(point_layer=_sample_wells(), value_field="gw_elev", flow_arrows=True,
+                                 source_labels=True, output_mode="geopackage", geopackage_path=gpkg), feedback=feedback)
+            late = [w for w in result.warnings if w.startswith("Cancel came after the outputs were saved")]
+            return ("kept, said so" if late else "success without a word"), written
+        except ContourCancelled as exc:
+            return f"cancelled: {exc}", written
+        finally:
+            W.write_geopackage_layer, W.load_geopackage_layer = original_write, original_load
+
+    for when in ("mid-write", "after-writes"):  # before the outputs are opened: everything is rolled back
+        ctx.stage = when
+        new = os.path.join(ctx.output, f"cancel_{when}.gpkg")
+        outcome, written = attempt(new, when)
+        check(outcome.startswith("cancelled"), f"{when}: {outcome}")
+        check(not os.path.exists(new), f"{when}: new GeoPackage left behind")
+        existing = os.path.join(ctx.output, f"existing_{when}.gpkg")
+        shutil.copyfile(os.path.join(REPO, "sample_data", "contour_flow_sample.gpkg"), existing)
+        before = sorted(geopackage_layer_names(existing))
+        outcome, written = attempt(existing, when)
+        check(outcome.startswith("cancelled"), f"{when} (existing file): {outcome}")
+        check(sorted(geopackage_layer_names(existing)) == before, f"{when}: {written} left in the existing GeoPackage")
+    ctx.stage = "while loading: too late, kept, and said so"
+    late = os.path.join(ctx.output, "cancel_late.gpkg")
+    outcome, written = attempt(late, "while-loading")
+    check(outcome == "kept, said so", f"while loading: {outcome}")
+    check(set(written) <= set(geopackage_layer_names(late)), "outputs reported as kept are missing")
+    ctx.stage = "temporary output"
+    feedback = QgsProcessingFeedback()
+
+    def on_stage(text, index, count):
+        if text.startswith("Styling"):
+            feedback.cancel()
+    try:
+        run(request(point_layer=_sample_wells(), value_field="gw_elev"), feedback=feedback, on_stage=on_stage)
+        raise Check("success returned for a cancelled run")
+    except ContourCancelled:
+        pass
+    ctx.note("mid-write and after all writes: cancelled, rolled back, existing data intact; while loading: kept and "
+             "reported; temporary output: cancelled")
+
+
+@test("Audit F08: hidden classes and the legend")
+def t_audit_legend(ctx):
+    from dataclasses import replace
+
+    from contour_flow.core import options as opt
+
+    base = dict(point_layer=_sample_wells(), value_field="gw_elev")
+    hidden = replace(opt.preset_style("groundwater"), show_minor=False)
+    ctx.stage = "hidden without labels: the legend restores it"
+    layer = run(request(style=hidden, label_mode="major", **base)).contour_layer
+    renderer = layer.renderer().clone()
+    index = renderer.categoryIndexForValue(0)
+    renderer.updateCategoryRenderState(index, True)
+    layer.setRenderer(renderer)
+    got = classes(layer)[0]
+    check(got[0] is True and got[4] == 1.0, f"ticked class not drawn: {got}")
+    ctx.stage = "hidden with labels: transparent, and the legend says how to show it"
+    layer = run(request(style=hidden, label_mode="all", **base)).contour_layer
+    label = layer.renderer().categories()[0].label()
+    check(classes(layer)[0][4] == 0.0 and "raise opacity" in label, f"legend text {label!r}")
+    ctx.stage = "the plugin's own control restores full opacity"
+    layer = run(request(style=replace(hidden, show_minor=True), label_mode="all", **base)).contour_layer
+    check(classes(layer)[0][0] is True and classes(layer)[0][4] == 1.0, f"{classes(layer)}")
+
+
+@test("Audit F09: GeoPackage outputs keep metadata and the derived marker on reopen")
+def t_audit_gpkg(ctx):
+    import subprocess
+
+    gpkg = os.path.join(ctx.output, "persist.gpkg")
+    run(request(point_layer=_sample_wells(), value_field="gw_elev", source_labels=True, flow_arrows=True,
+                output_mode="geopackage", geopackage_path=gpkg))
+    code = (
+        "import json,sys\n"
+        "from qgis.core import QgsApplication,QgsVectorLayer\n"
+        "a=QgsApplication([],False);a.initQgis();out={}\n"
+        "for n in ('GW Contours','GW Flow Direction','GW Source Values'):\n"
+        "    l=QgsVectorLayer(sys.argv[1]+'|layername='+n,n,'ogr')\n"
+        "    out[n]=[l.isValid(),len(l.metadata().abstract()),bool(l.customProperty('contour_flow/metadata')),"
+        "l.customProperty('contour_flow/derived')]\n"
+        "print('RESULT'+json.dumps(out));sys.stdout.flush();import os;os._exit(0)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code, gpkg], capture_output=True, text=True, timeout=300,
+                          env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+    line = next((l for l in done.stdout.splitlines() if l.startswith("RESULT")), None)
+    check(line is not None, f"reopen process failed: {done.stderr[-500:]}")
+    got = json.loads(line[6:])
+    for name, (valid, abstract, settings, derived) in got.items():
+        check(valid and abstract > 200 and settings, f"{name}: valid {valid}, abstract {abstract} chars, JSON {settings}")
+        check((derived == "source_values") == (name == "GW Source Values"), f"{name}: derived marker {derived!r}")
+    ctx.note("fresh process: abstract, settings JSON and derived marker all persisted")
+
+
+@test("Audit F10: intervals below the processing precision are refused")
+def t_audit_precision(ctx):
+    from contour_flow.core.intervals import MIN_INTERVAL
+    from contour_flow.core.workflow import plan_contours
+
+    def grid(scale, offset=0.0):
+        return [(500000 + x, 5000000 + y, offset + (x / 100 + y / 200) * scale) for x in range(0, 101, 25)
+                for y in range(0, 101, 25)]
+    ctx.stage = "at the floor"
+    result = run(request(point_layer=synthetic("floor", grid(1e-4)), value_field="v", interval_mode="fixed",
+                         fixed_interval=MIN_INTERVAL))
+    expected = plan_contours(request(point_layer=synthetic("floor", grid(1e-4)), value_field="v",
+                                     interval_mode="fixed", fixed_interval=MIN_INTERVAL)).levels
+    got = len(set(values(result.contour_layer)))
+    check(got >= expected - 2, f"{got} levels drawn, {expected} planned")
+    ctx.stage = "below the floor: refused, not an empty success"
+    expect_error(ctx, request(point_layer=synthetic("tiny", grid(1e-6)), value_field="v"), "below what the processing")
+    expect_error(ctx, request(point_layer=synthetic("tiny", grid(1e-4)), value_field="v", interval_mode="fixed",
+                              fixed_interval=MIN_INTERVAL / 2), "below what the processing")
+    ctx.stage = "Float32 at large values"
+    run(request(point_layer=synthetic("large", grid(0.5, 5000)), value_field="v", interval_mode="fixed",
+                fixed_interval=0.01))
+    expect_error(ctx, request(point_layer=synthetic("large", grid(0.5, 5000)), value_field="v", interval_mode="fixed",
+                              fixed_interval=0.001), "32-bit")
+    ctx.note(f"interval {MIN_INTERVAL:g} works ({got} levels); smaller and Float32-limited intervals are refused")
+
+
+@test("Audit F11: a boundary without a known CRS is refused")
+def t_audit_boundary_crs(ctx):
+    from qgis.core import QgsCoordinateReferenceSystem, QgsFeature, QgsGeometry, QgsRectangle, QgsVectorLayer
+
+    boundary = QgsVectorLayer("Polygon?crs=EPSG:32633", "unknown", "memory")
+    feature = QgsFeature()
+    feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(452010, 5288010, 452300, 5288200)))
+    boundary.dataProvider().addFeature(feature)
+    boundary.setCrs(QgsCoordinateReferenceSystem())
+    expect_error(ctx, request(point_layer=_sample_wells(), value_field="gw_elev", boundary_layer=boundary), "no known CRS")
+    expect_error(ctx, request(source_type="raster", raster_layer=ctx.raster, boundary_layer=boundary), "no known CRS")
+    boundary.setCrs(QgsCoordinateReferenceSystem("EPSG:32633"))
+    wells = _sample_wells()
+    wells.setCrs(QgsCoordinateReferenceSystem())
+    expect_error(ctx, request(point_layer=wells, value_field="gw_elev", boundary_layer=boundary), "no known CRS")
+
+
+@test("Audit F12: edits refresh the summary; a blocked plan disables Generate")
+def t_audit_live(ctx):
+    from qgis.core import QgsFeatureRequest, QgsProject
+
+    from contour_flow.ui import contour_dialog as cd
+
+    project = QgsProject.instance()
+    project.removeAllMapLayers()
+    layer = _sample_wells().materialize(QgsFeatureRequest())
+    project.addMapLayer(layer)
+    dialog = cd.ContourDialog()
+    dialog.show()
+    choose(dialog.value_field_combo, "gw_elev")
+    dialog._refresh_summary()
+    check(dialog.generate_button.isEnabled(), "not ready at start")
+    index = layer.fields().indexOf("gw_elev")
+    layer.startEditing()
+    ids = [f.id() for f in layer.getFeatures()]
+    for fid in ids[:11]:
+        layer.changeAttributeValue(fid, index, None)
+    wait = time.time()
+    while time.time() - wait < 1.5:
+        APP.processEvents()
+    check("Usable points: <b>2</b>" in dialog.summary_label.text(), dialog.summary_label.text()[:200])
+    check(not dialog.generate_button.isEnabled(), "Generate enabled although the plan is blocked")
+    layer.rollBack()
+    wait = time.time()
+    while time.time() - wait < 1.5:
+        APP.processEvents()
+    check("Usable points: <b>13</b>" in dialog.summary_label.text() and dialog.generate_button.isEnabled(),
+          "not ready again after undoing the edits")
+    dialog.cleanup()
+    dialog.deleteLater()
+    project.removeAllMapLayers()
 
 
 def main():

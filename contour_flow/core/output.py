@@ -66,9 +66,17 @@ def load_geopackage_layer(path, layer_name):
 def remove_written(written):
     """Undo writes after a failure. ``written`` holds ``(kind, path, layer_name)``.
 
-    kind "file": delete the file this run created. kind "gpkg_layer": delete
-    one layer from an existing GeoPackage. Errors are ignored (best effort).
+    Entries are registered *before* each write, so a write that fails half-way
+    is removed too. Every entry names something this run created under a name
+    that did not exist before (see ``options.unique_name`` and
+    ``unique_file_path``), so nothing that existed before the run is touched.
+    kind "file": delete the file. kind "gpkg_layer": delete one layer from a
+    GeoPackage that existed before the run.
+
+    Returns a list of what could not be removed (empty if all went well); it
+    never raises, so the original error is not hidden.
     """
+    failures = []
     for kind, path, layer_name in reversed(written):
         try:
             if kind == "file" and os.path.exists(path):
@@ -83,5 +91,11 @@ def remove_written(written):
                             dataset.DeleteLayer(i)
                             break
                     dataset = None
-        except Exception:  # noqa: BLE001 - cleanup must never raise
-            pass
+        except Exception as exc:  # noqa: BLE001 - cleanup must never raise; failures are reported
+            failures.append(f"{layer_name or path}: {exc}")
+            continue
+        if kind == "file" and os.path.exists(path):
+            failures.append(path)
+        elif kind == "gpkg_layer" and os.path.exists(path) and layer_name in geopackage_layer_names(path):
+            failures.append(f"layer '{layer_name}' in {path}")
+    return failures
