@@ -187,6 +187,8 @@ class ContourDialog(QDialog, FORM_CLASS):
         self.raster_band_combo.setLayer(self.raster_layer_combo.currentLayer())
 
         _fill(self.feature_mode_combo, [(FEATURES_ALL, "All features"), (FEATURES_SELECTED, "Selected features only")])
+        for combo in (self.value_field_combo, self.mp_combo, self.dtw_combo):
+            combo.setPlaceholderText("Choose a field")
         _fill(
             self.method_combo,
             [(m, opt.METHOD_LABELS[m]) for m in (opt.METHOD_TIN_LINEAR, opt.METHOD_TIN_CLOUGH_TOCHER, opt.METHOD_IDW)],
@@ -446,7 +448,8 @@ class ContourDialog(QDialog, FORM_CLASS):
                     break
             if choice is None and not optional and usable:
                 choice = usable[min(1, len(usable) - 1)] if key == "dtw" else usable[0]
-            combo.setCurrentIndex(max(combo.findData(choice), 0) if combo.count() else -1)
+            # No sensible field: leave the choice empty rather than picking plain text (IDs, names).
+            combo.setCurrentIndex(combo.findData(choice) if choice is not None else (0 if optional else -1))
             combo.blockSignals(False)
 
     def _update_custom_extent_crs(self):

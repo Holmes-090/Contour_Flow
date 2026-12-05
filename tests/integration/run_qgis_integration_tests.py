@@ -1251,7 +1251,7 @@ def t_gw_qa(ctx):
     check(rows and all(a == NULL and g == NULL and 97 < h < 103 for a, g, h in rows), f"arrow attributes {rows[:2]}")
     check(not any(t in " ".join(result.summary) for t in ("General groundwater flow direction", "Hydraulic gradient")),
           f"summary {result.summary}")
-    check(any(is_warning(w) and "only approximate" in w for w in result.warnings), f"{result.warnings}")
+    check(any(is_warning(w) and w.startswith("Flow directions are not reported") for w in result.warnings), f"{result.warnings}")
     check("geographic" in metadata_dict(result.arrow_layer)["Generalized flow direction"], "metadata reason")
 
 
@@ -1986,7 +1986,7 @@ def t_audit_units(ctx):
     rows_out = [(f["azimuth"], f["gradient"]) for f in result.arrow_layer.getFeatures()]
     check(rows_out and all(a == NULL and g == NULL for a, g in rows_out), f"azimuths/gradients {rows_out[:2]}")
     check(not any("General groundwater flow direction" in s for s in result.summary), f"{result.summary}")
-    check(any(is_warning(w) and "known, projected CRS" in w for w in result.warnings), result.warnings)
+    check(any(is_warning(w) and w.startswith("Flow directions are not reported") for w in result.warnings), result.warnings)
 
 
 @test("Audit F04: text fields are selectable; the values used are the ones checked")
@@ -2285,6 +2285,175 @@ def t_audit_live(ctx):
         APP.processEvents()
     check("Usable points: <b>13</b>" in dialog.summary_label.text() and dialog.generate_button.isEnabled(),
           "not ready again after undoing the edits")
+    dialog.cleanup()
+    dialog.deleteLater()
+    project.removeAllMapLayers()
+
+
+# ------------------------------------------- follow-up audit regressions (F03, R02, R01)
+
+
+def crs_case(text):
+    from qgis.core import QgsCoordinateReferenceSystem
+
+    if not text:
+        return QgsCoordinateReferenceSystem()
+    if text.startswith("+proj"):
+        return QgsCoordinateReferenceSystem.fromProj(text)
+    if text.startswith(("COMPOUNDCRS", "ENGCRS")):
+        return QgsCoordinateReferenceSystem.fromWkt(text)
+    return QgsCoordinateReferenceSystem(text)
+
+
+@test("Follow-up F03: compass directions only for projected map grids")
+def t_followup_crs(ctx):
+    from qgis.core import NULL, QgsCoordinateReferenceSystem
+
+    from contour_flow.core.flow import direction_support
+
+    utm, height = QgsCoordinateReferenceSystem("EPSG:32633"), QgsCoordinateReferenceSystem("EPSG:5773")
+    compound = f'COMPOUNDCRS["UTM 33N + EGM96 height",{utm.toWkt(Qgis.CrsWktVariant.Wkt2_2019)},' \
+               f'{height.toWkt(Qgis.CrsWktVariant.Wkt2_2019)}]'
+    engineering = ('ENGCRS["Site grid",EDATUM["Site"],CS[Cartesian,2],AXIS["x",east,LENGTHUNIT["metre",1]],'
+                   'AXIS["y",north,LENGTHUNIT["metre",1]]]')
+    cases = (  # label, CRS, supported, unit in the 'gradient' metadata, words in the warning
+        ("projected, metres", "EPSG:32633", True, "meters", None),
+        ("projected, US survey feet", "EPSG:2240", True, "feet (US survey)", None),
+        ("compound projected + vertical", compound, True, "meters", None),
+        ("bound projected (+towgs84)", "+proj=utm +zone=33 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs",
+         True, "meters", None),
+        ("geographic", "EPSG:4326", False, None, "geographic"),
+        ("geographic 3D", "EPSG:4979", False, None, "geographic"),
+        ("geocentric (EPSG:4978)", "EPSG:4978", False, None, "geocentric"),
+        ("local engineering", engineering, False, None, "engineering"),
+        ("unknown", "", False, None, "not known"),
+    )
+    for label, text, supported, unit, words in cases:
+        ctx.stage = label
+        crs = crs_case(text)
+        check(bool(text) == crs.isValid(), f"{label}: fixture CRS valid={crs.isValid()}")
+        check(direction_support(crs)[0] == supported, f"{label}: direction_support {direction_support(crs)}")
+        geographic = "geographic" in label
+        rows = [((15 + 0.002 * i) if geographic else (1000 + 300 * i), (45 + 0.002 * j) if geographic else (1000 + 300 * j),
+                 100 + 0.01 * i + 0.01 * j) for i in range(5) for j in range(5)]  # head rises east and north
+        layer = synthetic(label, rows, crs=None)
+        layer.setCrs(crs)
+        result = run(request(point_layer=layer, value_field="v", flow_arrows=True))
+        rows_out = [(f["azimuth"], f["gradient"]) for f in result.arrow_layer.getFeatures()]
+        text_out = " ".join(result.summary)
+        check(rows_out, f"{label}: no arrows")
+        check("Hydraulic gradient" not in text_out, f"{label}: dimensionless gradient reported")
+        meta = metadata_dict(result.arrow_layer)
+        if supported:
+            check(all(a != NULL and abs(a - 225) < 1 for a, _g in rows_out), f"{label}: azimuths {rows_out[:2]}")
+            check("southwest / approximately 225° from grid north" in text_out, f"{label}: {text_out}")
+            field_note = meta["Field 'gradient'"]
+            check(unit in field_note, f"{label}: {field_note}")
+            check(not any("Flow directions are not reported" in w for w in result.warnings), f"{label}: {result.warnings}")
+        else:
+            check(all(a == NULL and g == NULL for a, g in rows_out), f"{label}: azimuth/gradient {rows_out[:2]}")
+            check("General groundwater flow direction" not in text_out, f"{label}: {text_out}")
+            warning = [w for w in result.warnings if w.startswith("Flow directions are not reported")]
+            check(warning and is_warning(warning[0]) and words in warning[0], f"{label}: {result.warnings}")
+    ctx.note("metres, US feet, compound and bound projected: directions; geographic 2D/3D, geocentric, engineering, "
+             "unknown: suppressed with an amber warning")
+
+
+@test("Follow-up R02: a failed cleanup check does not stop the rollback")
+def t_followup_rollback(ctx):
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+
+    import contour_flow.core.output as O
+    import contour_flow.core.workflow as W
+    from contour_flow.core import ContourError
+    from contour_flow.core.output import geopackage_layer_names, write_geopackage_layer
+
+    gpkg = os.path.join(ctx.output, "user_project.gpkg")
+    user = QgsVectorLayer("Point?crs=EPSG:32633&field=note:string", "user_data", "memory")
+    feature = QgsFeature(user.fields())
+    feature.setAttributes(["keep me"])
+    feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(452100, 5288100)))
+    user.dataProvider().addFeature(feature)
+    write_geopackage_layer(user, gpkg, "user_data")
+    tif = os.path.join(ctx.output, "rollback_surface.tif")
+    site = vector(os.path.join(REPO, "sample_data", "contour_flow_sample.gpkg") + "|layername=site_boundary", "s")
+    original_write, original_names = W.write_geopackage_layer, O.geopackage_layer_names
+    writes, checks = [], []
+
+    def write_then_fail(layer, path, name, context=None):
+        original_write(layer, path, name, context)
+        writes.append(name)
+        if len(writes) == 2:
+            raise ContourError("SECOND_WRITE_FAILED")
+
+    def verification_fails_once(path):
+        checks.append(path)
+        if len(checks) == 1:
+            raise RuntimeError("INJECTED_VERIFICATION_READ_FAILURE")
+        return original_names(path)
+    W.write_geopackage_layer, O.geopackage_layer_names = write_then_fail, verification_fails_once
+    try:
+        message = expect_error(ctx, request(point_layer=_sample_wells(), value_field="gw_elev", source_labels=True,
+                                            boundary_layer=site, surface_mode="geotiff", surface_path=tif,
+                                            output_mode="geopackage", geopackage_path=gpkg), "SECOND_WRITE_FAILED")
+    finally:
+        W.write_geopackage_layer, O.geopackage_layer_names = original_write, original_names
+    check(len(writes) == 2 and checks, f"scenario not reached: writes {writes}, checks {len(checks)}")
+    check(message.startswith("SECOND_WRITE_FAILED"), f"original error not primary: {message}")
+    check("could not be confirmed" in message and "INJECTED_VERIFICATION_READ_FAILURE" in message, message)
+    left = geopackage_layer_names(gpkg)
+    check(left == ["user_data"], f"layers after rollback: {left} (expected only user_data)")
+    kept = QgsVectorLayer(f"{gpkg}|layername=user_data", "u", "ogr")
+    check(kept.featureCount() == 1 and next(kept.getFeatures())["note"] == "keep me", "user_data changed")
+    check(not os.path.exists(tif), "the GeoTIFF of the failed run was left behind")
+    del kept
+    ctx.stage = "a retry uses the original names"
+    result = run(request(point_layer=_sample_wells(), value_field="gw_elev", source_labels=True,
+                         output_mode="geopackage", geopackage_path=gpkg))
+    names = sorted(geopackage_layer_names(gpkg))
+    check(not any(n.endswith("_2") for n in names) and result.contour_layer.name() == "Contours gw_elev (0.25)", names)
+    ctx.note(f"both outputs and the GeoTIFF removed although one check failed; user_data intact; message: {message[:60]}...")
+
+
+@test("Follow-up R01: plain text fields are offered but never preselected")
+def t_followup_field_default(ctx):
+    from qgis.core import QgsProject
+
+    from contour_flow.ui import contour_dialog as cd
+
+    project = QgsProject.instance()
+    project.removeAllMapLayers()
+    plain = synthetic("ids only", [(500000 + 10 * i, 5000000 + 7 * (i % 3), f"MW-{chr(65 + i)}") for i in range(5)],
+                      ftype="string")
+    project.addMapLayer(plain)
+    dialog = cd.ContourDialog()
+    dialog.show()
+    dialog.point_layer_combo.setLayer(plain)
+    check(dialog.value_field_combo.findData("v") >= 0, "plain text field not offered")
+    check(dialog.value_field_combo.currentIndex() == -1, f"preselected: {dialog.value_field_combo.currentText()}")
+    check(not dialog.generate_button.isEnabled() and "Choose a value" in dialog.validation_label.text(),
+          dialog.validation_label.text())
+    ctx.stage = "an explicit choice is kept"
+    choose(dialog.value_field_combo, "v")
+    check(dialog.generate_button.isEnabled(), "an explicitly chosen text field cannot be tried")
+    dialog._fill_fields(plain)
+    check(dialog.value_field_combo.currentData() == "v", "explicit choice lost on refresh")
+    dialog._refresh_summary()
+    check(not dialog.generate_button.isEnabled() and "No usable values" in dialog.summary_label.text(),
+          "IDs were not refused by the summary")
+    ctx.stage = "numeric and numeric-looking text still preselected"
+    text_numbers = synthetic("text numbers", [(500000 + 10 * i, 5000000 + 9 * (i % 3), f" {100 + i}.5")
+                                              for i in range(6)], ftype="string")
+    project.addMapLayer(text_numbers)
+    dialog.value_field_combo.setCurrentIndex(-1)
+    dialog.point_layer_combo.setLayer(text_numbers)
+    check(dialog.value_field_combo.currentData() == "v", "numeric text not preselected")
+    wells = _sample_wells()
+    project.addMapLayer(wells)
+    dialog.value_field_combo.setCurrentIndex(-1)
+    dialog.point_layer_combo.setLayer(wells)
+    check(dialog.value_field_combo.currentData() == "gw_elev", f"numeric default {dialog.value_field_combo.currentData()}")
+    check(dialog.value_field_combo.findData("well_id") >= 0, "well_id hidden")
     dialog.cleanup()
     dialog.deleteLater()
     project.removeAllMapLayers()

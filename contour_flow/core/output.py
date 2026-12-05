@@ -73,11 +73,14 @@ def remove_written(written):
     kind "file": delete the file. kind "gpkg_layer": delete one layer from a
     GeoPackage that existed before the run.
 
-    Returns a list of what could not be removed (empty if all went well); it
-    never raises, so the original error is not hidden.
+    Returns a list of what could not be removed or confirmed removed (empty if
+    all went well). It never raises, and one failing entry does not stop the
+    others, so every owned output gets its attempt and the caller's original
+    error stays the primary message.
     """
     failures = []
     for kind, path, layer_name in reversed(written):
+        what = f"layer '{layer_name}' in {path}" if kind == "gpkg_layer" else path
         try:
             if kind == "file" and os.path.exists(path):
                 os.remove(path)
@@ -92,10 +95,13 @@ def remove_written(written):
                             break
                     dataset = None
         except Exception as exc:  # noqa: BLE001 - cleanup must never raise; failures are reported
-            failures.append(f"{layer_name or path}: {exc}")
+            failures.append(f"{what}: {exc}")
             continue
-        if kind == "file" and os.path.exists(path):
-            failures.append(path)
-        elif kind == "gpkg_layer" and os.path.exists(path) and layer_name in geopackage_layer_names(path):
-            failures.append(f"layer '{layer_name}' in {path}")
+        try:  # confirm the removal; reading the file back can fail too
+            if kind == "file" and os.path.exists(path):
+                failures.append(what)
+            elif kind == "gpkg_layer" and os.path.exists(path) and layer_name in geopackage_layer_names(path):
+                failures.append(what)
+        except Exception as exc:  # noqa: BLE001 - as above: report and go on with the next entry
+            failures.append(f"{what}: removal could not be confirmed ({exc})")
     return failures

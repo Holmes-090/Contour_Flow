@@ -154,7 +154,9 @@ Groundwater features are options of the same workflow. Use any of them, or none.
   aquifers the actual flow direction can differ from the gradient direction.
   When the arrows agree, the result also gives a *general groundwater flow
   direction* (from grid north), a generalized interpretation.
-  - Directions need a known, projected CRS; otherwise none are reported.
+  - Directions need a CRS whose horizontal part is a projected map grid (a
+    compound or bound projected CRS is fine). For geographic, geocentric,
+    local engineering or unknown CRSs, none are reported and a warning says why.
   - No dimensionless hydraulic gradient is reported, because the plugin cannot
     confirm that heads and coordinates use the same length unit. The arrow
     layer's `gradient` field is the head change per map unit (for example per

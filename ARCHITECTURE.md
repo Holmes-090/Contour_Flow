@@ -190,12 +190,14 @@ property (any of them on) only selects layer names and wording.
    comes from central finite differences of the surface raster
    (`provider.sample` at ±d in x and y, with d = max(2 cells, 0.15 × spacing)).
    The flow vector is `-grad h`, and the azimuth is clockwise from grid
-   north. Azimuths need a known projected CRS; otherwise they stay empty.
+   north. Azimuths need a CRS whose horizontal part is a projected map grid
+   (`flow.direction_support`, also used for the planning warning); otherwise
+   they stay empty.
    The `gradient` field is the head change per map unit. A seed needs all four samples and the whole arrow inside the area:
    convex hull (default), hull + buffer, boundary, or the whole contoured area.
 4. **Generalized direction:** the circular mean of the arrow azimuths, only for
    at least 3 arrows with a mean resultant length of at least 0.8, and only in a
-   known projected CRS. **No dimensionless hydraulic gradient** is reported: head
+   supported CRS. **No dimensionless hydraulic gradient** is reported: head
    units cannot be confirmed to match the map unit. No velocity or flux is
    computed.
 5. **Surface range:** after interpolation the real surface range is read.

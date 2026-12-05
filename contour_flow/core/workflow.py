@@ -59,7 +59,7 @@ from .input_validation import (
     raster_range_problem,
 )
 from . import groundwater as gw
-from .flow import FLOW_METHOD, build_flow_arrows
+from .flow import FLOW_METHOD, build_flow_arrows, direction_support
 from .interpolation import build_point_layer, read_point_rows, run_interpolation
 from .intervals import (
     INTERVAL_AUTO,
@@ -452,11 +452,12 @@ def _plan_arrow_support(plan, boundary):
         plan.errors.append("The flow-arrow area does not overlap the contoured area.")
         return
     plan.arrow_support = support
-    if not plan.crs.isValid() or plan.crs.isGeographic():
+    supported, reason = direction_support(plan.crs)
+    if not supported:
         plan.warnings.append(
-            "Flow arrows need a known, projected CRS: with an unknown CRS north is not known, and in a geographic "
-            "CRS degrees of longitude and latitude differ in length. The arrows are only approximate, and azimuth, "
-            "gradient and a general direction are not reported."
+            f"Flow directions are not reported: the CRS {reason}. Arrows need a CRS whose horizontal part is a "
+            "projected map grid. They only show the downhill direction in the layer's own coordinates; azimuth, "
+            "gradient and a general direction are left empty."
         )
     else:
         plan.warnings.append(info(
@@ -825,12 +826,12 @@ def _arrow_metadata(plan, info):
          f"{direction[2]} (about {direction[0]:.0f} degrees from grid north; consistency {direction[1]:.2f}) - a "
          "generalized interpretation, not the direction everywhere" if direction else
          "not reported (too few arrows or directions too variable)" if info["planar"] else
-         "not reported (the CRS is geographic or unknown)"),
+         f"not reported (the CRS {info['crs_reason']})"),
         ("Field 'gradient'",
          f"head change per {info['unit']} of map distance (median {gradient[0]:.3g}, range {gradient[1]:.3g}-"
          f"{gradient[2]:.3g}). This is the dimensionless hydraulic gradient only if heads are also in "
          f"{info['unit']}; not a velocity or flux" if gradient else
-         "empty (the CRS is geographic or unknown, so the map unit is not a known length)"),
+         "empty (the CRS has no projected map grid with a known length unit)"),
     ]
 
 
@@ -938,7 +939,10 @@ def run_contour_workflow(request, project=None, feedback=None, on_stage=None):
     try:
         return _execute(plan, project, feedback, on_stage, written)
     except Exception as exc:
-        failures = remove_written(written)
+        try:
+            failures = remove_written(written)
+        except Exception as cleanup_error:  # noqa: BLE001 - never let cleanup replace the original error
+            failures = [f"cleanup stopped: {cleanup_error}"]
         if failures:
             note = " Some output written by this run could not be removed: " + "; ".join(failures) + "."
             if isinstance(exc, ContourCancelled):
@@ -1256,6 +1260,6 @@ def _arrow_summary(info):
             "north (generalized interpretation of the hydraulic gradient)"
         )
     elif info["count"]:
-        reason = "directions vary across the site" if info["planar"] else "the CRS is geographic or unknown"
+        reason = "directions vary across the site" if info["planar"] else f"the CRS {info['crs_reason']}"
         lines.append(f"General flow direction: not reported ({reason})")
     return lines

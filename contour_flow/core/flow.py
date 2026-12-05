@@ -11,9 +11,10 @@ Method (deterministic, documented in the layer metadata):
    smooths the direction over that scale.
 3. Flow direction is -grad(h): the direction of steepest *decrease* of
    hydraulic head. Azimuth is clockwise from grid north.
-   Azimuths need a known, projected CRS (grid north). In a geographic CRS a
-   degree of longitude and a degree of latitude differ in length, and with an
-   unknown CRS "north" is not known: azimuth and direction are left empty.
+   Azimuths need a CRS whose horizontal part is a projected map grid (see
+   ``direction_support``). Geographic, geocentric, local engineering and
+   unknown CRSs have no defensible grid north: azimuth and direction are left
+   empty.
    The ``gradient`` field is the head change per map unit (e.g. head units
    per metre). It equals the dimensionless hydraulic gradient only when heads
    use the same length unit, which the plugin cannot confirm, so no
@@ -30,6 +31,44 @@ import math
 from qgis.core import Qgis, QgsFeature, QgsGeometry, QgsPointXY, QgsUnitTypes, QgsVectorLayer
 
 from . import groundwater as gw
+
+#: Horizontal CRS types with a map grid, so "grid north" is defined.
+GRID_CRS_TYPES = (Qgis.CrsType.Projected, Qgis.CrsType.DerivedProjected)
+_UNSUPPORTED_REASONS = {
+    Qgis.CrsType.Geographic2d: "is geographic: degrees of longitude and latitude differ in length",
+    Qgis.CrsType.Geographic3d: "is geographic: degrees of longitude and latitude differ in length",
+    Qgis.CrsType.Geocentric: "is geocentric (Earth-centred X/Y/Z), not a map grid",
+    Qgis.CrsType.Engineering: "is a local engineering CRS, whose orientation to north is not known",
+}
+
+
+def direction_support(crs):
+    """Can arrows get a compass/grid-north direction in ``crs``? Returns ``(supported, reason)``.
+
+    The single test used for azimuths, the general direction and the planning
+    warning. Only a valid CRS whose *horizontal* part is a projected map grid
+    qualifies: a compound (projected + vertical) or bound projected CRS does,
+    through its horizontal component. Geographic, geocentric, engineering and
+    unknown CRSs do not. ``reason`` explains a refusal ("" when supported).
+    """
+    if crs is None or not crs.isValid():
+        return False, "is not known"
+    horizontal = crs.horizontalCrs()
+    if not horizontal.isValid():
+        return False, "has no horizontal component"
+    kind = horizontal.type()
+    if kind in GRID_CRS_TYPES:
+        return True, ""
+    return False, _UNSUPPORTED_REASONS.get(kind, f"is not a projected map grid ({kind.name})")
+
+
+def grid_unit(crs):
+    """Name of the map grid's length unit (e.g. "meters"), or "" if it is not a known length."""
+    if not direction_support(crs)[0]:
+        return ""
+    unit = crs.horizontalCrs().mapUnits()
+    return QgsUnitTypes.toString(unit) if QgsUnitTypes.unitType(unit) == Qgis.DistanceUnitType.Standard else ""
+
 
 FLOW_METHOD = (
     "Central finite differences of the interpolated head raster "
@@ -79,9 +118,9 @@ def build_flow_arrows(surface_layer, support, crs, cell_size, target_count, scal
         "LineString?field=azimuth:double&field=gradient:double&field=head:double&index=yes", name, "memory"
     )
     layer.setCrs(crs)
-    planar = crs.isValid() and not crs.isGeographic()  # grid north is known
-    unit = QgsUnitTypes.toString(crs.mapUnits()) if planar else ""
-    metric = planar and QgsUnitTypes.unitType(crs.mapUnits()) == Qgis.DistanceUnitType.Standard
+    planar, crs_reason = direction_support(crs)  # grid north is defined
+    unit = grid_unit(crs)
+    metric = bool(unit)
     features, kept = [], []
     for (x, y, azimuth, magnitude, head), length in zip(arrows, lengths):
         (x0, y0), (x1, y1) = gw.arrow_segment(x, y, azimuth, length)
@@ -101,7 +140,8 @@ def build_flow_arrows(surface_layer, support, crs, cell_size, target_count, scal
         "step": step,
         "length": base_length,
         "planar": planar,
-        "unit": unit if metric else "",
+        "crs_reason": crs_reason,
+        "unit": unit,
         "direction": gw.generalized_direction([a for a, _m in kept]) if planar else None,
         "gradient": gw.gradient_summary([m for _a, m in kept]) if metric else None,  # head units per map unit
     }

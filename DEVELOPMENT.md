@@ -500,11 +500,11 @@ above). Otherwise the install writes into, or replaces, your working copy.
 
 ### Static checks
 
-`flake8 --max-line-length 120 contour_flow` is clean. `bandit -r contour_flow`
-reports one low-severity finding (B110, try/except/pass) in
-`output.remove_written`. It is intended: rollback after a failed run is best
-effort and must not replace the original error. Nothing security-relevant is
-swallowed, and only files the run itself created are touched.
+`flake8 --max-line-length 120 contour_flow` and `bandit -r contour_flow` report
+no findings. `output.remove_written` catches every exception on purpose:
+rollback after a failed run is best effort and must not replace the original
+error. Each failure is reported in the error message, not swallowed, and only
+outputs the run itself created are touched.
 
 ### Publishing
 

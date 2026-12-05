@@ -31,15 +31,19 @@ From an independent audit (all reproduced first, each with a regression test):
   had 542 crossings.
 - **Clough–Tocher overshoot:** the 1000-level limit is checked again on the real
   surface before contouring, and overshoot of the data range is reported.
+- **Compass directions only for projected map grids:** geographic, geocentric,
+  local engineering and unknown CRSs get no azimuth or general direction; compound
+  and bound projected CRSs do.
 - **No dimensionless hydraulic gradient** is reported, because head and map units
   cannot be confirmed to match (metre heads with foot coordinates were off by a
   factor of 3.28). The arrow field `gradient` is documented as head change per
   map unit.
-- **Text fields** can always be chosen. The first 500 values only decide the
-  label. Numbers are parsed strictly: `1_000`, `1,000` and non-ASCII digits are
+- **Text fields** can always be chosen, but plain text (IDs, names) is never
+  preselected. The first 500 values only decide the label. Numbers are parsed strictly: `1_000`, `1,000` and non-ASCII digits are
   skipped, not guessed.
 - **Failed or cancelled runs** remove half-written GeoTIFFs and GeoPackage layers,
-  report cleanup failures, and never end in success. A Cancel that arrives after
+  report cleanup failures, and never end in success. A failing cleanup step never
+  stops the others, and the original error stays first. A Cancel that arrives after
   the outputs were saved and opened keeps them and says so.
 - **The off-trend well check is removed:** it missed a 10 m error in a five-well
   set and flagged real recharge mounds.
