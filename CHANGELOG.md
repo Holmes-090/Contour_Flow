@@ -33,7 +33,8 @@ From an independent audit (all reproduced first, each with a regression test):
   surface before contouring, and overshoot of the data range is reported.
 - **Compass directions only for projected map grids:** geographic, geocentric,
   local engineering and unknown CRSs get no azimuth or general direction; compound
-  and bound projected CRSs do.
+  and bound projected CRSs do. A bound CRS is judged by its source CRS, so a
+  geographic CRS bound to WGS 84 also gets the geographic-CRS warning.
 - **No dimensionless hydraulic gradient** is reported, because head and map units
   cannot be confirmed to match (metre heads with foot coordinates were off by a
   factor of 3.28). The arrow field `gradient` is documented as head change per

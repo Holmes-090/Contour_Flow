@@ -59,7 +59,7 @@ from .input_validation import (
     raster_range_problem,
 )
 from . import groundwater as gw
-from .flow import FLOW_METHOD, build_flow_arrows, direction_support
+from .flow import FLOW_METHOD, build_flow_arrows, direction_support, is_angular
 from .interpolation import build_point_layer, read_point_rows, run_interpolation
 from .intervals import (
     INTERVAL_AUTO,
@@ -545,7 +545,7 @@ def _plan_points(plan, project, feedback):
     errors = _read_values(plan, layer, feedback)
     plan.errors.extend(errors)
     plan.warnings.extend(
-        crs_warnings(plan.crs.isValid(), plan.crs.isGeographic(), plan.crs.userFriendlyIdentifier())
+        crs_warnings(plan.crs.isValid(), is_angular(plan.crs), plan.crs.userFriendlyIdentifier())
     )
     if errors:
         return
@@ -564,7 +564,7 @@ def _plan_points(plan, project, feedback):
     plan.extent, plan.clip_polygon = point_processing_area(
         r.extent_mode, plan.samples.points, hull, r.buffer_distance, boundary, custom
     )
-    if r.extent_mode == EXTENT_BUFFERED_HULL and plan.crs.isGeographic():
+    if r.extent_mode == EXTENT_BUFFERED_HULL and is_angular(plan.crs):
         plan.warnings.append(
             f"The hull buffer of {r.buffer_distance:g} is in degrees, because the point layer's CRS is geographic."
         )

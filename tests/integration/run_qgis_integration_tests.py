@@ -2300,7 +2300,7 @@ def crs_case(text):
         return QgsCoordinateReferenceSystem()
     if text.startswith("+proj"):
         return QgsCoordinateReferenceSystem.fromProj(text)
-    if text.startswith(("COMPOUNDCRS", "ENGCRS")):
+    if text.startswith(("COMPOUNDCRS", "ENGCRS", "BOUNDCRS")):
         return QgsCoordinateReferenceSystem.fromWkt(text)
     return QgsCoordinateReferenceSystem(text)
 
@@ -2311,29 +2311,47 @@ def t_followup_crs(ctx):
 
     from contour_flow.core.flow import direction_support
 
-    utm, height = QgsCoordinateReferenceSystem("EPSG:32633"), QgsCoordinateReferenceSystem("EPSG:5773")
-    compound = f'COMPOUNDCRS["UTM 33N + EGM96 height",{utm.toWkt(Qgis.CrsWktVariant.Wkt2_2019)},' \
-               f'{height.toWkt(Qgis.CrsWktVariant.Wkt2_2019)}]'
+    def wkt(code):
+        return QgsCoordinateReferenceSystem(code).toWkt(Qgis.CrsWktVariant.Wkt2_2019)
+
+    def bound(source):  # a real WKT2 BOUNDCRS: an ED50-based source bound to WGS 84
+        return (f'BOUNDCRS[SOURCECRS[{wkt(source)}],TARGETCRS[{wkt("EPSG:4326")}],'
+                'ABRIDGEDTRANSFORMATION["ED50 to WGS 84",METHOD["Geocentric translations (geog2D domain)",'
+                'ID["EPSG",9603]],PARAMETER["X-axis translation",-87,LENGTHUNIT["metre",1]],'
+                'PARAMETER["Y-axis translation",-98,LENGTHUNIT["metre",1]],'
+                'PARAMETER["Z-axis translation",-121,LENGTHUNIT["metre",1]]]]')
+    compound = f'COMPOUNDCRS["UTM 33N + EGM96 height",{wkt("EPSG:32633")},{wkt("EPSG:5773")}]'
+    compound_bound = f'COMPOUNDCRS["Bound UTM + height",{bound("EPSG:23033")},{wkt("EPSG:5773")}]'
+    compound_geographic = f'COMPOUNDCRS["WGS 84 + height",{wkt("EPSG:4326")},{wkt("EPSG:5773")}]'
     engineering = ('ENGCRS["Site grid",EDATUM["Site"],CS[Cartesian,2],AXIS["x",east,LENGTHUNIT["metre",1]],'
                    'AXIS["y",north,LENGTHUNIT["metre",1]]]')
-    cases = (  # label, CRS, supported, unit in the 'gradient' metadata, words in the warning
-        ("projected, metres", "EPSG:32633", True, "meters", None),
-        ("projected, US survey feet", "EPSG:2240", True, "feet (US survey)", None),
-        ("compound projected + vertical", compound, True, "meters", None),
-        ("bound projected (+towgs84)", "+proj=utm +zone=33 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs",
-         True, "meters", None),
-        ("geographic", "EPSG:4326", False, None, "geographic"),
-        ("geographic 3D", "EPSG:4979", False, None, "geographic"),
-        ("geocentric (EPSG:4978)", "EPSG:4978", False, None, "geocentric"),
-        ("local engineering", engineering, False, None, "engineering"),
-        ("unknown", "", False, None, "not known"),
+    T = Qgis.CrsType
+    cases = (  # label, CRS, QGIS type it must really have, supported, unit in the 'gradient' metadata, warning words
+        ("projected, metres", "EPSG:32633", T.Projected, True, "meters", None),
+        ("projected, US survey feet", "EPSG:2240", T.Projected, True, "feet (US survey)", None),
+        ("projected Bound (WKT BOUNDCRS, ED50 / UTM 33N)", bound("EPSG:23033"), T.Bound, True, "meters", None),
+        ("compound projected + vertical", compound, T.Compound, True, "meters", None),
+        ("compound Bound projected + vertical", compound_bound, T.Compound, True, "meters", None),
+        ("+towgs84 PROJ string (QGIS makes it Projected)",
+         "+proj=utm +zone=33 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs", T.Projected, True,
+         "meters", None),
+        ("geographic", "EPSG:4326", T.Geographic2d, False, None, "geographic"),
+        ("geographic 3D", "EPSG:4979", T.Geographic3d, False, None, "geographic"),
+        ("geographic Bound (WKT BOUNDCRS, ED50)", bound("EPSG:4230"), T.Bound, False, None, "geographic"),
+        ("compound geographic + vertical", compound_geographic, T.Compound, False, None, "geographic"),
+        ("geocentric (EPSG:4978)", "EPSG:4978", T.Geocentric, False, None, "geocentric"),
+        ("local engineering", engineering, T.Engineering, False, None, "engineering"),
+        ("unknown", "", None, False, None, "not known"),
     )
-    for label, text, supported, unit, words in cases:
+    check(not crs_case(bound("EPSG:4230")).isGeographic(),
+          "fixture check: QGIS no longer hides a Bound CRS's geographic source from isGeographic()")
+    for label, text, kind, supported, unit, words in cases:
         ctx.stage = label
         crs = crs_case(text)
         check(bool(text) == crs.isValid(), f"{label}: fixture CRS valid={crs.isValid()}")
+        check(kind is None or crs.type() == kind, f"{label}: the fixture is {crs.type().name}, not {getattr(kind, 'name', '')}")
         check(direction_support(crs)[0] == supported, f"{label}: direction_support {direction_support(crs)}")
-        geographic = "geographic" in label
+        geographic = "geographic" in label and "compound" not in label and "Bound" not in label
         rows = [((15 + 0.002 * i) if geographic else (1000 + 300 * i), (45 + 0.002 * j) if geographic else (1000 + 300 * j),
                  100 + 0.01 * i + 0.01 * j) for i in range(5) for j in range(5)]  # head rises east and north
         layer = synthetic(label, rows, crs=None)
@@ -2355,8 +2373,8 @@ def t_followup_crs(ctx):
             check("General groundwater flow direction" not in text_out, f"{label}: {text_out}")
             warning = [w for w in result.warnings if w.startswith("Flow directions are not reported")]
             check(warning and is_warning(warning[0]) and words in warning[0], f"{label}: {result.warnings}")
-    ctx.note("metres, US feet, compound and bound projected: directions; geographic 2D/3D, geocentric, engineering, "
-             "unknown: suppressed with an amber warning")
+    ctx.note("projected (m, ftUS), Bound projected, compound (projected, Bound projected): directions; geographic 2D/3D, "
+             "Bound geographic, compound geographic, geocentric, engineering, unknown: suppressed with an amber warning")
 
 
 @test("Follow-up R02: a failed cleanup check does not stop the rollback")

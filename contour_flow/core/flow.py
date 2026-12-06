@@ -11,10 +11,10 @@ Method (deterministic, documented in the layer metadata):
    smooths the direction over that scale.
 3. Flow direction is -grad(h): the direction of steepest *decrease* of
    hydraulic head. Azimuth is clockwise from grid north.
-   Azimuths need a CRS whose horizontal part is a projected map grid (see
-   ``direction_support``). Geographic, geocentric, local engineering and
-   unknown CRSs have no defensible grid north: azimuth and direction are left
-   empty.
+   Azimuths need a CRS whose effective horizontal CRS is a projected map grid
+   (``direction_support``; bound and compound CRSs are resolved first).
+   Geographic, geocentric, local engineering and unknown CRSs have no
+   defensible grid north: azimuth and direction are left empty.
    The ``gradient`` field is the head change per map unit (e.g. head units
    per metre). It equals the dimensionless hydraulic gradient only when heads
    use the same length unit, which the plugin cannot confirm, so no
@@ -28,7 +28,15 @@ measured flow; no velocities or fluxes are computed.
 
 import math
 
-from qgis.core import Qgis, QgsFeature, QgsGeometry, QgsPointXY, QgsUnitTypes, QgsVectorLayer
+from qgis.core import (
+    Qgis,
+    QgsCoordinateReferenceSystem,
+    QgsFeature,
+    QgsGeometry,
+    QgsPointXY,
+    QgsUnitTypes,
+    QgsVectorLayer,
+)
 
 from . import groundwater as gw
 
@@ -42,20 +50,67 @@ _UNSUPPORTED_REASONS = {
 }
 
 
+def is_angular(crs):
+    """True when ``crs`` measures in degrees (or another angle), bound or compound CRSs included.
+
+    ``isGeographic()`` is False for a geographic CRS wrapped in a bound CRS, so
+    the map units decide.
+    """
+    if crs is None or not crs.isValid():
+        return False
+    return crs.isGeographic() or QgsUnitTypes.unitType(crs.mapUnits()) == Qgis.DistanceUnitType.Geographic
+
+
+def effective_horizontal_crs(crs):
+    """The CRS that actually defines the horizontal coordinates of ``crs``, or an invalid CRS.
+
+    * A compound CRS resolves to its horizontal component (``horizontalCrs()``).
+    * A bound CRS (a CRS "bound" to WGS 84 by a datum transformation, e.g. WKT
+      ``BOUNDCRS[SOURCECRS[...]...]``) describes its coordinates with its source
+      CRS. QGIS 3.44 has no accessor for that source and ``horizontalCrs()``
+      returns the bound CRS itself, so the source is resolved through PROJ's own
+      export: ``toProj()`` writes the source definition (plus ``+towgs84``) and
+      ``fromProj()`` reads it back as an ordinary projected or geographic CRS.
+      This is used only to classify the coordinates, never to transform data.
+      If the source cannot be resolved, an invalid CRS is returned, which
+      suppresses directions.
+    """
+    current = crs
+    for _step in range(4):  # compound -> bound -> source: a few levels at most
+        if current is None or not current.isValid():
+            break
+        horizontal = current.horizontalCrs()
+        if not horizontal.isValid():
+            break
+        if horizontal.type() != Qgis.CrsType.Bound:
+            return horizontal
+        definition = horizontal.toProj()
+        source = QgsCoordinateReferenceSystem.fromProj(definition) if definition else QgsCoordinateReferenceSystem()
+        if not source.isValid() or source.type() == Qgis.CrsType.Bound or source == horizontal:
+            break
+        current = source
+    return QgsCoordinateReferenceSystem()
+
+
 def direction_support(crs):
     """Can arrows get a compass/grid-north direction in ``crs``? Returns ``(supported, reason)``.
 
-    The single test used for azimuths, the general direction and the planning
-    warning. Only a valid CRS whose *horizontal* part is a projected map grid
-    qualifies: a compound (projected + vertical) or bound projected CRS does,
-    through its horizontal component. Geographic, geocentric, engineering and
-    unknown CRSs do not. ``reason`` explains a refusal ("" when supported).
+    The single test used for azimuths, the gradient field, the general
+    direction, the planning warning, the summary and the metadata. Only a valid
+    CRS whose effective horizontal CRS (see ``effective_horizontal_crs``) is a
+    projected map grid qualifies: an ordinary projected CRS, a bound CRS whose
+    source is projected, a compound CRS whose horizontal part is (or is bound
+    to) a projected CRS. Geographic (also bound or compound), geocentric,
+    engineering and unknown CRSs do not. ``reason`` explains a refusal ("" when
+    supported).
     """
     if crs is None or not crs.isValid():
         return False, "is not known"
-    horizontal = crs.horizontalCrs()
+    horizontal = effective_horizontal_crs(crs)
     if not horizontal.isValid():
-        return False, "has no horizontal component"
+        if is_angular(crs):  # e.g. a geographic CRS bound to WGS 84, which PROJ keeps bound
+            return False, _UNSUPPORTED_REASONS[Qgis.CrsType.Geographic2d]
+        return False, "has no horizontal CRS that can be identified as a projected map grid"
     kind = horizontal.type()
     if kind in GRID_CRS_TYPES:
         return True, ""
@@ -66,7 +121,7 @@ def grid_unit(crs):
     """Name of the map grid's length unit (e.g. "meters"), or "" if it is not a known length."""
     if not direction_support(crs)[0]:
         return ""
-    unit = crs.horizontalCrs().mapUnits()
+    unit = effective_horizontal_crs(crs).mapUnits()
     return QgsUnitTypes.toString(unit) if QgsUnitTypes.unitType(unit) == Qgis.DistanceUnitType.Standard else ""
 
 
