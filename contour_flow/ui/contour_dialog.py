@@ -62,10 +62,7 @@ from ..core.workflow import (
     plan_contours,
     run_contour_workflow,
 )
-from ..utils.qgis_helpers import PLUGIN_NAME, log_message, plugin_version
-
-#: Shown in the dialog's diagnostics row.
-BUILD_STATUS = "experimental release"
+from ..utils.qgis_helpers import PLUGIN_NAME, log_message, plugin_release
 
 #: Layer signals that trigger re-validation (point and boundary layers). Edits
 #: refresh the (debounced) summary too, so its counts and errors stay current.
@@ -353,8 +350,9 @@ class ContourDialog(QDialog, FORM_CLASS):
 
     def _fill_diagnostics(self):
         self.qgis_version_value.setText(Qgis.version().split("-")[0])
-        self.plugin_version_value.setText(plugin_version())
-        self.status_value.setText(BUILD_STATUS)
+        version, status = plugin_release()
+        self.plugin_version_value.setText(version)
+        self.status_value.setText(status)
 
     # -------------------------------------------------- external layer tracking
 

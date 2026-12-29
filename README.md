@@ -31,13 +31,17 @@ extra to install.
 
 ## Getting started
 
-1. In QGIS, open **Plugins ▸ Manage and Install Plugins**, search for
-   **Contour Flow**, and click **Install**.
-   (While the plugin is marked *experimental*, tick *Show also experimental
-   plugins* in the Plugin Manager's **Settings** tab first.) If it is not listed
-   yet, download the ZIP from the
-   [Releases page](https://github.com/Holmes-090/Contour_Flow/releases) and use
-   **Install from ZIP**.
+Version **0.2.1** is the first stable release. It uses the same processing
+methods, defaults and output formats as experimental 0.2.0.
+
+1. Check the [QGIS listing](https://plugins.qgis.org/plugins/contour_flow/)
+   for the latest stable version. Once 0.2.1 is approved, open **Plugins ▸
+   Manage and Install Plugins**, search for **Contour Flow** and click
+   **Install** or **Upgrade Plugin**. You can leave experimental plugins disabled.
+   To install manually, select **Install from ZIP** in the same window and
+   choose `contour-flow-0.2.1.zip` from the
+   [GitHub release assets](https://github.com/Holmes-090/Contour_Flow/releases)
+   when available. Leave the ZIP compressed and avoid the automatic source archives.
 2. Add your point layer or DEM to the map.
 3. Click the **Contour Flow** toolbar button, or use **Plugins ▸ Contour Flow**.
 4. Choose your layer (and, for points, the value field). Optionally pick a
@@ -207,10 +211,10 @@ technical or professional decisions.
 
 ## Requirements
 
-- QGIS 3.44 (LTR) or newer 3.x
+- Declared compatibility: QGIS 3.44–3.99
 - The **Processing** plugin enabled (it is on by default)
-- Tested on Windows. It uses only tools built into QGIS, so it should also run
-  on macOS and Linux. Please report any problems there.
+- Tested on Windows with QGIS 3.44.15 LTR. macOS and Linux are untested.
+  QGIS 4 is outside the declared compatibility range.
 
 ## Help and feedback
 

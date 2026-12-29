@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - First stable release
+
+- Changed the release status from experimental to stable. The dialog now
+  reads this status from the plugin metadata.
+- Updated installation instructions. Processing, defaults, output formats
+  and interpretation limits are unchanged from 0.2.0.
+
 ## [0.2.0] - 2026-11-24 (experimental)
 
 In short: one workflow for points, rasters and groundwater; calculated

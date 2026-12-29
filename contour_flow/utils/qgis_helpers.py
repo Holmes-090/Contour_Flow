@@ -71,22 +71,24 @@ def result_vector_layer(value, name):
     return layer
 
 
-def plugin_version():
-    """Return the plugin version from ``metadata.txt``.
-
-    ``metadata.txt`` is the single source of truth for the version, because
-    QGIS and plugins.qgis.org read it from there too. Returns ``"unknown"``
-    (and logs a warning) if the file cannot be read.
-    """
+def plugin_release():
+    """Read the version and display status from the same metadata QGIS uses."""
     path = os.path.join(PLUGIN_DIR, "metadata.txt")
     parser = configparser.ConfigParser(interpolation=None)
     try:
         with open(path, encoding="utf-8") as metadata_file:
             parser.read_file(metadata_file)
-        return parser.get("general", "version")
-    except (OSError, configparser.Error) as exc:
+        version = parser.get("general", "version")
+        experimental = parser.getboolean("general", "experimental")
+        return version, "experimental release" if experimental else "stable release"
+    except (OSError, configparser.Error, ValueError) as exc:
         log_message(
-            f"Could not read the plugin version from {path}: {exc}",
+            f"Could not read the plugin release from {path}: {exc}",
             Qgis.MessageLevel.Warning,
         )
-        return "unknown"
+        return "unknown", "unknown"
+
+
+def plugin_version():
+    """Return the version recorded in output layer metadata."""
+    return plugin_release()[0]
